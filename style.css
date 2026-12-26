@@ -32,7 +32,7 @@ canvas { width: 100%; aspect-ratio: 1 / 1; background: #0c0e11; border-radius: 1
 .blueprint-bg {
   position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover;
   filter: blur(4px) saturate(1.35) contrast(1.08);
-  opacity: 0.28; pointer-events: none;
+  opacity: 0.08; pointer-events: none;
 }
 .board-wrap canvas { position: relative; z-index: 1; background: transparent; }
 .modal-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,0.65); display: flex; align-items: center; justify-content: center; padding: 16px; z-index: 50; }
