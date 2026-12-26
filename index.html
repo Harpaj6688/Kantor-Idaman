@@ -22,10 +22,11 @@
         <span id="playerLabel">-</span>
         <span id="progressLabel">0%</span>
       </div>
-      <div class="row" style="margin-top:0; margin-bottom:10px;">
+      <div class="row" style="margin-top:0; margin-bottom:8px;">
         <select id="levelSelect"></select>
         <button class="secondary" id="nextBtn">Next</button>
       </div>
+      <div class="status" id="statusMsg"></div>
       <canvas id="board" width="480" height="480"></canvas>
       <div class="tray" id="colorTray"></div>
       <div class="row">
@@ -44,6 +45,7 @@
     const usernameInput = document.getElementById("usernameInput");
     const levelSelect = document.getElementById("levelSelect");
     const colorTray = document.getElementById("colorTray");
+    const statusMsg = document.getElementById("statusMsg");
     const board = document.getElementById("board");
 
     let username = localStorage.getItem("ki_user") || "";
@@ -82,12 +84,12 @@
       levelSelect.value = levelIdx;
       const cfg = LEVELS[levelIdx];
       document.getElementById("playerLabel").textContent = `${username} • Lv.${cfg.level} ${cfg.name}`;
+      statusMsg.textContent = "";
 
       const img = new Image();
-      img.crossOrigin = "anonymous";
       img.onload = () => engine.loadFromImage(img, cfg.grid);
       img.onerror = () => {
-        // Fallback grid kalau nama file di Asset-Kantor belum sesuai
+        statusMsg.textContent = `Asset tidak ketemu: ${cfg.asset} (pakai fallback)`;
         const c = document.createElement("canvas");
         c.width = cfg.grid; c.height = cfg.grid;
         const g = c.getContext("2d");
