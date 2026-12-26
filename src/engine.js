@@ -99,6 +99,11 @@ export class MosaicEngine {
     this.gameOver = false;
     this.gameOverReason = "";
     this.stepCounter = 0;
+
+    // Antrian tugas 1-klik per warna (maksimal 10 sel per klik)
+    this.activeBatchQueue = [];
+    this.activeBatchColor = null;
+    this.batchQuotaPerClick = 10;
   }
 
   stopWalk() {
@@ -187,6 +192,8 @@ export class MosaicEngine {
   loadFromImage(img, gridSize, tier = "Easy") {
     this.stopWalk();
     this.stopClock();
+    this.activeBatchQueue = [];
+    this.activeBatchColor = null;
 
     this.sourceImg = img;
     this.gridSize = gridSize;
@@ -249,13 +256,37 @@ export class MosaicEngine {
     this.onUpdate?.({ type: "status" });
   }
 
-  hasAnyReachableCell(hex) {
+  // Cari semua sel warna `hex` yang kosong & punya jalur BFS, urut dari paling luar
+  findReachableTargetsForColor(hex, placedSnapshot = this.placedGrid, maxCount = 999) {
+    const size = this.gridSize;
+    const center = (size - 1) / 2;
+    const candidates = [];
+
     for (let i = 0; i < this.targetGrid.length; i++) {
-      if (!this.objectMask[i] || this.placedGrid[i] || this.targetGrid[i] !== hex) continue;
-      const path = findPathToCell(this.gridSize, this.placedGrid, i, this.objectMask);
-      if (path && path.length > 0) return true;
+      if (!this.objectMask[i] || placedSnapshot[i] || this.targetGrid[i] !== hex) continue;
+      const path = findPathToCell(size, placedSnapshot, i, this.objectMask);
+      if (!path || path.length === 0) continue;
+
+      const x = i % size;
+      const y = Math.floor(i / size);
+      const edgeDist = Math.min(x, y, size - 1 - x, size - 1 - y);
+      const radialDist = Math.hypot(x - center, y - center);
+      candidates.push({ targetIdx: i, pathLength: path.length, edgeDist, radialDist });
     }
-    return false;
+
+    // Prioritas: paling luar (edgeDist kecil & radialDist besar), lalu jalur terpendek
+    candidates.sort(
+      (a, b) =>
+        a.edgeDist - b.edgeDist ||
+        b.radialDist - a.radialDist ||
+        a.pathLength - b.pathLength
+    );
+
+    return candidates.slice(0, maxCount).map((c) => c.targetIdx);
+  }
+
+  hasAnyReachableCell(hex) {
+    return this.findReachableTargetsForColor(hex, this.placedGrid, 1).length > 0;
   }
 
   pickReplacementColor(excludeSet) {
@@ -273,23 +304,30 @@ export class MosaicEngine {
     return remaining[0];
   }
 
+  refillOptionAtIndex(slotIndex) {
+    const activeSet = new Set(
+      this.colorOptions.filter((hex, i) => i !== slotIndex && this.countRemaining(hex) > 0)
+    );
+    const nextHex = this.pickReplacementColor(activeSet);
+    if (nextHex) {
+      this.colorOptions[slotIndex] = nextHex;
+      return true;
+    }
+    return false;
+  }
+
   refillFinishedColors() {
     const cap = Math.max(1, this.slotCapacity || 3);
-    const activeSet = new Set(this.colorOptions.filter((hex) => this.countRemaining(hex) > 0));
     let changed = false;
 
     for (let i = 0; i < cap; i++) {
       const cur = this.colorOptions[i];
       if (!cur || this.countRemaining(cur) === 0) {
-        const nextHex = this.pickReplacementColor(activeSet);
-        if (nextHex) {
-          this.colorOptions[i] = nextHex;
-          activeSet.add(nextHex);
-          changed = true;
-        }
+        if (this.refillOptionAtIndex(i)) changed = true;
       }
     }
 
+    // Lepas warna di dock yang sudah selesai total
     const beforeSlots = this.slots.length;
     this.slots = this.slots.filter((hex) => this.countRemaining(hex) > 0);
     if (this.slots.length !== beforeSlots) changed = true;
@@ -387,36 +425,79 @@ export class MosaicEngine {
     this.onUpdate?.({ type: "status" });
   }
 
+  // 1-klik swatch: jalankan batch terluar; jika tidak bisa jalan / melebihi sisa, masuk dock + refill opsi
   queueColorToSlot(hex) {
     if (this.completed || this.gameOver || this.timeExpired || this.isPaused) return;
     this.sfx.unlock();
 
-    if (this.countRemaining(hex) === 0) {
-      this.refillFinishedColors();
+    const optIdx = this.colorOptions.indexOf(hex);
+    if (optIdx >= 0) this.currentColorIdx = optIdx;
+    this.selectedColor = hex;
+
+    const remaining = this.countRemaining(hex);
+    if (remaining === 0) {
+      if (optIdx >= 0) this.refillOptionAtIndex(optIdx);
       this.onUpdate?.({ type: "queue" });
       return;
     }
 
-    if (this.isColorLocked(hex)) {
-      this.sfx.blocked();
-      this.onUpdate?.({ type: "locked", hex });
+    // Rencanakan batch sel terluar yang terbuka (maksimal 10 per klik)
+    const simPlaced = this.placedGrid.slice();
+    const batchTargets = [];
+    for (let k = 0; k < this.batchQuotaPerClick; k++) {
+      const nextList = this.findReachableTargetsForColor(hex, simPlaced, 1);
+      if (!nextList.length) break;
+      const tIdx = nextList[0];
+      batchTargets.push(tIdx);
+      simPlaced[tIdx] = true;
+    }
+
+    // Jika tidak ada sel yang terbuka (ketutup di belakang warna lain) -> masuk dock + refill swatch
+    if (batchTargets.length === 0) {
+      this.parkIntoDockAndRefill(hex, optIdx);
       return;
     }
 
-    if (this.slots.length >= this.slotCapacity) {
-      this.sfx.blocked();
-      this.onUpdate?.({ type: "slot_full" });
-      return;
-    }
-
-    this.slots.push(hex);
-    this.selectedColor = hex;
-    const idx = this.colorOptions.indexOf(hex);
-    if (idx >= 0) this.currentColorIdx = idx;
-
+    // Jika swatch yang diklik lebih besar dari sisa atau hanya sebagian terbuka, tetap eksekusi batch dulu
+    this.activeBatchColor = hex;
+    this.activeBatchQueue = batchTargets;
     this.sfx.tick(1);
     this.onUpdate?.({ type: "queue" });
 
+    if (!this.isDelivering) {
+      this.runNextBatchStep();
+    }
+  }
+
+  parkIntoDockAndRefill(hex, optIdx = -1) {
+    if (this.slots.length >= this.slotCapacity) {
+      // Cek dulu apakah ada warna di dock yang sekarang sudah terbuka
+      const unblocked = this.slots.some((sHex) => this.hasAnyReachableCell(sHex));
+      if (!unblocked) {
+        this.gameOver = true;
+        this.gameOverReason = "Slot penuh & kurir tidak punya celah masuk!";
+        this.stopWalk();
+        this.stopClock();
+        this.sfx.blocked();
+        this.draw();
+        this.onUpdate?.({ type: "gameover", reason: this.gameOverReason });
+        return;
+      }
+      this.dispatchNextFromSlots();
+      return;
+    }
+
+    if (!this.slots.includes(hex)) {
+      this.slots.push(hex);
+    }
+    if (optIdx >= 0) {
+      this.refillOptionAtIndex(optIdx);
+    }
+
+    this.sfx.blocked();
+    this.onUpdate?.({ type: "queue" });
+
+    // Coba jalankan slot yang sudah punya jalur (kalau ada yang kebuka)
     if (!this.isDelivering) {
       this.dispatchNextFromSlots();
     }
@@ -442,31 +523,75 @@ export class MosaicEngine {
     return [startIdx, targetIdx];
   }
 
-  dispatchNextFromSlots() {
+  runNextBatchStep() {
     if (this.completed || this.gameOver || this.timeExpired || this.isPaused) return;
+
+    const hex = this.activeBatchColor;
+    if (!hex || !this.activeBatchQueue.length) {
+      this.activeBatchColor = null;
+      this.activeBatchQueue = [];
+      this.isDelivering = false;
+      this.courierPos = null;
+      this.refillFinishedColors();
+      this.draw();
+      this.onUpdate?.({ type: "queue" });
+      this.dispatchNextFromSlots();
+      return;
+    }
+
+    // Cari target berikutnya di batch yang masih valid & terbuka (fallback cari kotak warna sama)
+    let targetIdx = this.activeBatchQueue.shift();
+    if (
+      !this.objectMask[targetIdx] ||
+      this.placedGrid[targetIdx] ||
+      this.targetGrid[targetIdx] !== hex ||
+      !findPathToCell(this.gridSize, this.placedGrid, targetIdx, this.objectMask)
+    ) {
+      const fallback = this.findReachableTargetsForColor(hex, this.placedGrid, 1);
+      targetIdx = fallback[0] ?? -1;
+    }
+
+    if (targetIdx < 0) {
+      this.activeBatchColor = null;
+      this.activeBatchQueue = [];
+      this.isDelivering = false;
+      this.courierPos = null;
+      if (this.countRemaining(hex) > 0) {
+        const optIdx = this.colorOptions.indexOf(hex);
+        this.parkIntoDockAndRefill(hex, optIdx);
+      } else {
+        this.refillFinishedColors();
+        this.onUpdate?.({ type: "queue" });
+      }
+      return;
+    }
+
+    const path = this.buildWalkPoints(targetIdx);
+    this.startWalkToCell(hex, path, targetIdx, () => {
+      this.runNextBatchStep();
+    });
+  }
+
+  dispatchNextFromSlots() {
+    if (this.completed || this.gameOver || this.timeExpired || this.isPaused || this.isDelivering) return;
     if (!this.slots.length) return;
 
     let chosenSlotIdx = -1;
-    let chosenTarget = -1;
-    let chosenPath = null;
+    let chosenHex = null;
+    let chosenTargets = null;
 
     for (let s = 0; s < this.slots.length; s++) {
       const hex = this.slots[s];
-      for (let i = 0; i < this.targetGrid.length; i++) {
-        if (this.objectMask[i] && !this.placedGrid[i] && this.targetGrid[i] === hex) {
-          const path = findPathToCell(this.gridSize, this.placedGrid, i, this.objectMask);
-          if (path && path.length > 0) {
-            chosenSlotIdx = s;
-            chosenTarget = i;
-            chosenPath = this.buildWalkPoints(i);
-            break;
-          }
-        }
+      const targets = this.findReachableTargetsForColor(hex, this.placedGrid, this.batchQuotaPerClick);
+      if (targets.length > 0) {
+        chosenSlotIdx = s;
+        chosenHex = hex;
+        chosenTargets = targets;
+        break;
       }
-      if (chosenPath) break;
     }
 
-    if (!chosenPath) {
+    if (!chosenTargets) {
       if (
         isBufferDeadlocked(
           this.gridSize,
@@ -488,31 +613,33 @@ export class MosaicEngine {
       return;
     }
 
-    const [hex] = this.slots.splice(chosenSlotIdx, 1);
-    this.selectedColor = hex;
+    this.slots.splice(chosenSlotIdx, 1);
+    this.activeBatchColor = chosenHex;
+    this.activeBatchQueue = chosenTargets;
+    this.selectedColor = chosenHex;
     this.onUpdate?.({ type: "queue" });
-    this.startWalkToCell(hex, chosenPath, chosenTarget);
+    this.runNextBatchStep();
   }
 
-  startWalkToCell(hex, path, targetIdx) {
+  startWalkToCell(hex, path, targetIdx, onDone) {
     this.stopWalk();
     this.walkPath = path;
     this.walkStep = 0;
     this.isDelivering = true;
 
     const cellSize = this.canvas.width / this.gridSize;
-    const stepDurationMs = this.mode === "fast2x" ? 42 : 95;
+    const stepDurationMs = this.mode === "fast2x" ? 32 : 70;
 
     const animateSegment = (segIdx) => {
       if (this.isPaused || this.completed || this.gameOver || this.timeExpired) {
-        this.walkTimer = setTimeout(() => animateSegment(segIdx), 120);
+        this.walkTimer = setTimeout(() => animateSegment(segIdx), 100);
         return;
       }
 
       const fromIdx = this.walkPath[Math.max(0, segIdx - 1)];
       const toIdx = this.walkPath[segIdx];
       if (toIdx === undefined) {
-        this.finishStep(hex, targetIdx);
+        this.finishStep(hex, targetIdx, onDone);
         return;
       }
 
@@ -541,7 +668,7 @@ export class MosaicEngine {
         } else if (segIdx + 1 < this.walkPath.length) {
           animateSegment(segIdx + 1);
         } else {
-          this.finishStep(hex, targetIdx);
+          this.finishStep(hex, targetIdx, onDone);
         }
       };
 
@@ -555,7 +682,7 @@ export class MosaicEngine {
     }
   }
 
-  finishStep(hex, targetIdx) {
+  finishStep(hex, targetIdx, onDone) {
     if (
       targetIdx >= 0 &&
       this.objectMask[targetIdx] &&
@@ -572,6 +699,8 @@ export class MosaicEngine {
 
     if (this.placedGrid.every(Boolean)) {
       this.completed = true;
+      this.activeBatchQueue = [];
+      this.activeBatchColor = null;
       this.stopWalk();
       this.stopClock();
       this.sfx.win();
@@ -580,10 +709,10 @@ export class MosaicEngine {
       return;
     }
 
-    this.stopWalk();
+    this.isDelivering = false;
     this.draw();
     this.onUpdate?.({ type: "queue" });
-    this.dispatchNextFromSlots();
+    onDone?.();
   }
 
   drawRoundedPiece(x, y, size, radius, fill, stroke) {
