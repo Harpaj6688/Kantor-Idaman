@@ -10,7 +10,7 @@
   <div class="wrap">
     <div class="card" id="entryScreen">
       <h1>Kantor Idaman</h1>
-      <p>Rakit kepingan kantor dari tantangan warna acak.</p>
+      <p>Rakit kepingan kantor dari antrean warna otomatis.</p>
       <div class="row">
         <input id="usernameInput" placeholder="Masukkan username..." maxlength="20" />
         <button id="startBtn">Mulai</button>
@@ -20,35 +20,33 @@
     <div class="card hidden" id="gameScreen">
       <div class="meta">
         <span id="playerLabel">-</span>
-        <span id="progressLabel">0%</span>
+        <span id="progressLabel">0% • ⏸ 03:00 • 0 pts</span>
       </div>
-      <div class="row" style="margin-top:0; margin-bottom:8px;">
+
+      <div class="row-top">
         <select id="levelSelect"></select>
         <button class="secondary" id="nextBtn">Next</button>
-        <button class="secondary" id="normalModeBtn">Normal (Pelan)</button>
-<button id="fast2xBtn">2x Fast (03:00)</button>
       </div>
+
+      <div class="row-modes">
+        <button class="secondary" id="normalModeBtn">Normal (Pelan)</button>
+        <button id="fast2xBtn">2x Fast (03:00)</button>
+      </div>
+
       <div class="status" id="statusMsg"></div>
       <canvas id="board" width="480" height="480"></canvas>
       <div class="tray" id="colorTray"></div>
+
       <div class="row">
-        <button class="secondary" id="rerollBtn">Acak Warna</button>
+        <button class="secondary" id="pauseBtn">Pause</button>
+        <button class="secondary" id="ghostBtn">Intip</button>
+        <button class="secondary" id="muteBtn">SFX On</button>
         <button class="secondary" id="resetBtn">Reset</button>
       </div>
     </div>
   </div>
 
   <script type="module">
-
-    function formatMMSS(sec) {
-  const m = String(Math.floor(sec / 60)).padStart(2, "0");
-  const s = String(sec % 60).padStart(2, "0");
-  return `${m}:${s}`;
-}
-
-document.getElementById("normalModeBtn").onclick = () => engine.setNormalMode();
-document.getElementById("fast2xBtn").onclick = () => engine.activateFast2xMode();
-    
     import { LEVELS } from "./src/levels.js";
     import { MosaicEngine } from "./src/engine.js";
 
@@ -59,10 +57,12 @@ document.getElementById("fast2xBtn").onclick = () => engine.activateFast2xMode()
     const colorTray = document.getElementById("colorTray");
     const statusMsg = document.getElementById("statusMsg");
     const board = document.getElementById("board");
+    const pauseBtn = document.getElementById("pauseBtn");
+    const muteBtn = document.getElementById("muteBtn");
 
-    let username = localStorage.getItem("ki_user") || "";
+    let username = localStorage.getItem("ki_user") || "harpaj";
     let levelIdx = Number(localStorage.getItem("ki_level") || 0);
-    if (username) usernameInput.value = username;
+    usernameInput.value = username;
 
     LEVELS.forEach((cfg, i) => {
       const opt = document.createElement("option");
@@ -71,37 +71,49 @@ document.getElementById("fast2xBtn").onclick = () => engine.activateFast2xMode()
       levelSelect.appendChild(opt);
     });
 
-const engine = new MosaicEngine(board, (ev) => {
-    if (ev.type === "queue") {
-  colorTray.innerHTML = "";
-  engine.colorOptions.forEach((hex, idx) => {
-    const btn = document.createElement("button");
-    const left = engine.countRemaining(hex);
-    const isActive = idx === engine.currentColorIdx;
-    const isDone = left === 0;
-    btn.className = "swatch" + (isActive ? " active" : "");
-    btn.style.background = hex;
-    btn.style.opacity = isDone ? "0.35" : "1";
-    btn.textContent = isDone ? "✓" : left;
-    btn.style.color = "#fff";
-    btn.style.fontWeight = "700";
-    btn.style.textShadow = "0 1px 3px rgba(0,0,0,0.85)";
-    btn.disabled = true;
-    colorTray.appendChild(btn);
-  });
-}
-      if (ev.type === "progress") {
-        document.getElementById("progressLabel").textContent =
-          `${ev.pct}% • ❤️${ev.lives} • ${ev.score} pts`;
-        if (ev.gameOver) {
-          setTimeout(() => {
-            alert(`Kena SP LO! Nyawa habis di ${LEVELS[levelIdx].name}. Coba lagi deh!`);
+    function formatMMSS(sec) {
+      const m = String(Math.floor(sec / 60)).padStart(2, "0");
+      const s = String(sec % 60).padStart(2, "0");
+      return `${m}:${s}`;
+    }
+
+    const engine = new MosaicEngine(board, (ev) => {
+      if (ev.type === "queue") {
+        colorTray.innerHTML = "";
+        engine.colorOptions.forEach((hex, idx) => {
+          const btn = document.createElement("button");
+          const left = engine.countRemaining(hex);
+          const isActive = idx === engine.currentColorIdx;
+          const isDone = left === 0;
+          btn.className = "swatch" + (isActive ? " active" : "");
+          btn.style.background = hex;
+          btn.style.opacity = isDone ? "0.35" : "1";
+          btn.textContent = isDone ? "✓" : left;
+          btn.style.color = "#fff";
+          btn.style.textShadow = "0 1px 3px rgba(0,0,0,0.85)";
+          btn.disabled = true;
+          colorTray.appendChild(btn);
+        });
+      }
+
+      if (ev.type === "progress" || ev.type === "timer" || ev.type === "status" || ev.type === "timeout") {
+        const rem = ev.remainingSec ?? engine.remainingSec ?? 180;
+        const active = ev.timerActive ?? engine.timerActive ?? false;
+        const pct = ev.pct ?? 0;
+        const score = ev.score ?? engine.score ?? 0;
+        const timerText = active ? `⏱ ${formatMMSS(rem)}` : `⏸ ${formatMMSS(rem)}`;
+
+        document.getElementById("progressLabel").textContent = `${pct}% • ${timerText} • ${score} pts`;
+        pauseBtn.textContent = engine.isPaused ? "Resume" : "Pause";
+
+        if (ev.timeExpired) {
+          const retryFast = confirm("Waktu 03:00 habis! OK = ulang 2x Fast, Cancel = pindah Normal.");
+          if (retryFast) {
             loadLevel(levelIdx);
-          }, 80);
-        } else if (ev.completed) {
-          setTimeout(() => {
-            alert(`Mantap brosis ${username}! ${LEVELS[levelIdx].name} beres. Skor: ${ev.score}`);
-          }, 80);
+            setTimeout(() => engine.activateFast2xMode(), 120);
+          } else {
+            engine.setNormalMode();
+          }
         }
       }
     });
@@ -112,17 +124,23 @@ const engine = new MosaicEngine(board, (ev) => {
       levelSelect.value = levelIdx;
       const cfg = LEVELS[levelIdx];
       document.getElementById("playerLabel").textContent = `${username} • Lv.${cfg.level} ${cfg.name}`;
-      statusMsg.textContent = "";
+      statusMsg.textContent = "Memuat gambar...";
 
       const img = new Image();
-      img.onload = () => engine.loadFromImage(img, cfg.grid);
+      img.onload = () => {
+        statusMsg.textContent = "";
+        engine.loadFromImage(img, cfg.grid);
+      };
       img.onerror = () => {
-        statusMsg.textContent = `Asset tidak ketemu: ${cfg.asset} (pakai fallback)`;
+        statusMsg.textContent = `Asset gagal dimuat: ${cfg.asset} (cek nama file/folder)`;
         const c = document.createElement("canvas");
-        c.width = cfg.grid; c.height = cfg.grid;
+        c.width = cfg.grid;
+        c.height = cfg.grid;
         const g = c.getContext("2d");
-        g.fillStyle = "#3a4654"; g.fillRect(0, 0, cfg.grid, cfg.grid);
-        g.fillStyle = "#4ea8de"; g.fillRect(1, 1, cfg.grid - 2, Math.max(2, Math.floor(cfg.grid / 2)));
+        g.fillStyle = "#2b3340";
+        g.fillRect(0, 0, cfg.grid, cfg.grid);
+        g.fillStyle = "#4ea8de";
+        g.fillRect(1, 1, cfg.grid - 2, Math.max(2, Math.floor(cfg.grid / 2)));
         engine.loadFromImage(c, cfg.grid);
       };
       img.src = cfg.asset;
@@ -138,22 +156,15 @@ const engine = new MosaicEngine(board, (ev) => {
 
     levelSelect.onchange = () => loadLevel(Number(levelSelect.value));
     document.getElementById("nextBtn").onclick = () => loadLevel((levelIdx + 1) % LEVELS.length);
-    document.getElementById("rerollBtn").onclick = () => engine.rerollLockedChallenge();
+    document.getElementById("normalModeBtn").onclick = () => engine.setNormalMode();
+    document.getElementById("fast2xBtn").onclick = () => engine.activateFast2xMode();
+    pauseBtn.onclick = () => engine.togglePause();
+    document.getElementById("ghostBtn").onclick = () => engine.toggleGhost();
+    muteBtn.onclick = () => {
+      const muted = engine.toggleMute();
+      muteBtn.textContent = muted ? "SFX Off" : "SFX On";
+    };
     document.getElementById("resetBtn").onclick = () => loadLevel(levelIdx);
-    board.style.touchAction = "none";
-board.addEventListener("pointerdown", (e) => {
-  engine.isPointerDown = true;
-  engine.lastPaintedIdx = -1;
-  engine.handleTap(e.clientX, e.clientY, false);
-});
-board.addEventListener("pointermove", (e) => {
-  if (!engine.isPointerDown) return;
-  engine.handleTap(e.clientX, e.clientY, true);
-});
-window.addEventListener("pointerup", () => {
-  engine.isPointerDown = false;
-  engine.lastPaintedIdx = -1;
-});
   </script>
 </body>
 </html>
