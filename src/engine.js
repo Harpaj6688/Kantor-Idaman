@@ -32,20 +32,19 @@ function isShadowOrMuddy(hex) {
   const maxC = Math.max(r, g, b);
   const minC = Math.min(r, g, b);
   const sat = maxC === 0 ? 0 : (maxC - minC) / maxC;
-  // Buang abu-abu gelap/bayangan kusam
   return maxC < 95 && sat < 0.45;
 }
 
 function snapToCoreHex(r, g, b) {
   const cores = [
-    "#e11d48", // merah
-    "#f97316", // oranye
-    "#eab308", // kuning
-    "#22c55e", // hijau
-    "#06b6d4", // cyan
-    "#3b82f6", // biru
-    "#cbd5e1", // silver/putih
-    "#334155"  // gelap tegas
+    "#e11d48",
+    "#f97316",
+    "#eab308",
+    "#22c55e",
+    "#06b6d4",
+    "#3b82f6",
+    "#cbd5e1",
+    "#334155"
   ];
   const candidate = rgbToHex(r, g, b);
   let best = cores[0];
@@ -100,54 +99,6 @@ export class MosaicEngine {
     this.gameOver = false;
     this.gameOverReason = "";
     this.stepCounter = 0;
-  }
-
-  getOutsideOpenSet() {
-    const size = this.gridSize;
-    const total = size * size;
-    const open = new Uint8Array(total);
-    const queue = [];
-
-    const pushEmpty = (idx) => {
-      if (!open[idx] && !this.placedGrid[idx]) {
-        open[idx] = 1;
-        queue.push(idx);
-      }
-    };
-
-    for (let i = 0; i < size; i++) {
-      pushEmpty(i);
-      pushEmpty((size - 1) * size + i);
-      pushEmpty(i * size);
-      pushEmpty(i * size + (size - 1));
-    }
-
-    while (queue.length) {
-      const cur = queue.shift();
-      const x = cur % size;
-      const y = Math.floor(cur / size);
-      if (x > 0) pushEmpty(cur - 1);
-      if (x < size - 1) pushEmpty(cur + 1);
-      if (y > 0) pushEmpty(cur - size);
-      if (y < size - 1) pushEmpty(cur + size);
-    }
-
-    return open;
-  }
-
-  isCellReachableFromOutside(idx, openSet = null) {
-    if (!this.objectMask[idx] || this.placedGrid[idx]) return false;
-    const size = this.gridSize;
-    const open = openSet || this.getOutsideOpenSet();
-    const x = idx % size;
-    const y = Math.floor(idx / size);
-
-    if (x === 0 || x === size - 1 || y === 0 || y === size - 1) return true;
-    if (x > 0 && open[idx - 1]) return true;
-    if (x < size - 1 && open[idx + 1]) return true;
-    if (y > 0 && open[idx - size]) return true;
-    if (y < size - 1 && open[idx + size]) return true;
-    return false;
   }
 
   stopWalk() {
@@ -284,7 +235,6 @@ export class MosaicEngine {
       freq.set(hex, (freq.get(hex) || 0) + 1);
     }
 
-    // Prioritaskan warna inti yang jelas (bukan bayangan kusam)
     this.palette = [...freq.entries()]
       .sort((a, b) => {
         const aMud = isShadowOrMuddy(a[0]) ? 1 : 0;
@@ -302,7 +252,7 @@ export class MosaicEngine {
   hasAnyReachableCell(hex) {
     for (let i = 0; i < this.targetGrid.length; i++) {
       if (!this.objectMask[i] || this.placedGrid[i] || this.targetGrid[i] !== hex) continue;
-      const path = findPathToCell(this.gridSize, this.placedGrid, i);
+      const path = findPathToCell(this.gridSize, this.placedGrid, i, this.objectMask);
       if (path && path.length > 0) return true;
     }
     return false;
@@ -312,7 +262,9 @@ export class MosaicEngine {
     const remaining = this.palette.filter((hex) => this.countRemaining(hex) > 0);
     if (!remaining.length) return null;
 
-    const playable = remaining.filter((hex) => !excludeSet.has(hex) && this.hasAnyReachableCell(hex));
+    const playable = remaining.filter(
+      (hex) => !excludeSet.has(hex) && this.hasAnyReachableCell(hex)
+    );
     if (playable.length) return playable[0];
 
     const unused = remaining.filter((hex) => !excludeSet.has(hex));
@@ -342,7 +294,10 @@ export class MosaicEngine {
     this.slots = this.slots.filter((hex) => this.countRemaining(hex) > 0);
     if (this.slots.length !== beforeSlots) changed = true;
 
-    if (!this.colorOptions.includes(this.selectedColor) || this.countRemaining(this.selectedColor) === 0) {
+    if (
+      !this.colorOptions.includes(this.selectedColor) ||
+      this.countRemaining(this.selectedColor) === 0
+    ) {
       this.selectedColor = this.colorOptions.find((h) => this.countRemaining(h) > 0) || null;
       this.currentColorIdx = Math.max(0, this.colorOptions.indexOf(this.selectedColor));
     }
@@ -353,7 +308,6 @@ export class MosaicEngine {
   buildNextColorBatch() {
     const cap = Math.max(1, this.slotCapacity || 3);
     const remaining = this.palette.filter((hex) => this.countRemaining(hex) > 0);
-
     const playable = remaining.filter((hex) => this.hasAnyReachableCell(hex));
     const picked = [];
 
@@ -469,7 +423,7 @@ export class MosaicEngine {
   }
 
   buildWalkPoints(targetIdx) {
-    const rawPath = findPathToCell(this.gridSize, this.placedGrid, targetIdx);
+    const rawPath = findPathToCell(this.gridSize, this.placedGrid, targetIdx, this.objectMask);
     const size = this.gridSize;
     const tx = targetIdx % size;
     const ty = Math.floor(targetIdx / size);
@@ -500,7 +454,7 @@ export class MosaicEngine {
       const hex = this.slots[s];
       for (let i = 0; i < this.targetGrid.length; i++) {
         if (this.objectMask[i] && !this.placedGrid[i] && this.targetGrid[i] === hex) {
-          const path = findPathToCell(this.gridSize, this.placedGrid, i);
+          const path = findPathToCell(this.gridSize, this.placedGrid, i, this.objectMask);
           if (path && path.length > 0) {
             chosenSlotIdx = s;
             chosenTarget = i;
@@ -519,7 +473,8 @@ export class MosaicEngine {
           this.targetGrid,
           this.placedGrid,
           this.slots,
-          this.slotCapacity
+          this.slotCapacity,
+          this.objectMask
         )
       ) {
         this.gameOver = true;
@@ -666,7 +621,6 @@ export class MosaicEngine {
           "rgba(255,255,255,0.18)"
         );
       } else {
-        // Clear tanpa kotak bayangan gelap menumpuk
         const isCurrent = this.targetGrid[i] === this.selectedColor;
         const border = isCurrent ? "rgba(125,211,252,0.75)" : "rgba(255,255,255,0.18)";
         this.drawRoundedPiece(x + pad, y + pad, cell - pad * 2, rad, null, border);
