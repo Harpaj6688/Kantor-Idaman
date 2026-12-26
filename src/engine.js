@@ -36,28 +36,62 @@ function isShadowOrMuddy(hex) {
   return maxC < 95 && sat < 0.45;
 }
 
-function snapToCoreHex(r, g, b) {
-  const cores = [
-    "#e11d48",
-    "#f97316",
-    "#eab308",
-    "#22c55e",
-    "#06b6d4",
-    "#3b82f6",
-    "#cbd5e1",
-    "#334155"
-  ];
-  const candidate = rgbToHex(r, g, b);
-  let best = cores[0];
-  let bestD = Infinity;
-  for (const c of cores) {
-    const d = colorDist(candidate, c);
-    if (d < bestD) {
-      bestD = d;
-      best = c;
+function buildAdaptivePalette(rawColors, mask, maxColors = 9) {
+  const clusters = [];
+
+  for (let i = 0; i < rawColors.length; i++) {
+    if (!mask[i]) continue;
+    const rgb = hexToRgb(rawColors[i]);
+    let matched = null;
+    let bestD = Infinity;
+
+    for (const c of clusters) {
+      const d = Math.hypot(rgb.r - c.r, rgb.g - c.g, rgb.b - c.b);
+      if (d <= 44 && d < bestD) {
+        bestD = d;
+        matched = c;
+      }
+    }
+
+    if (matched) {
+      matched.sumR += rgb.r;
+      matched.sumG += rgb.g;
+      matched.sumB += rgb.b;
+      matched.count += 1;
+      matched.r = matched.sumR / matched.count;
+      matched.g = matched.sumG / matched.count;
+      matched.b = matched.sumB / matched.count;
+    } else {
+      clusters.push({
+        sumR: rgb.r,
+        sumG: rgb.g,
+        sumB: rgb.b,
+        r: rgb.r,
+        g: rgb.g,
+        b: rgb.b,
+        count: 1
+      });
     }
   }
-  return best;
+
+  clusters.sort((a, b) => b.count - a.count);
+  const top = clusters.slice(0, maxColors).map((c) => rgbToHex(c.r, c.g, c.b));
+
+  const mapped = rawColors.map((hex, i) => {
+    if (!mask[i]) return hex;
+    let best = top[0] || hex;
+    let bestD = Infinity;
+    for (const t of top) {
+      const d = colorDist(hex, t);
+      if (d < bestD) {
+        bestD = d;
+        best = t;
+      }
+    }
+    return best;
+  });
+
+  return { mapped, palette: top };
 }
 
 export class MosaicEngine {
@@ -152,39 +186,12 @@ export class MosaicEngine {
     }
     this.bgColor = bgHex;
 
-    const visited = new Uint8Array(total);
-    const isBgLike = new Uint8Array(total);
-    const queue = [];
-
-    const tryPush = (idx) => {
-      if (visited[idx]) return;
-      if (colorDist(target[idx], bgHex) <= 58) {
-        visited[idx] = 1;
-        isBgLike[idx] = 1;
-        queue.push(idx);
-      }
-    };
-
-    for (let i = 0; i < size; i++) {
-      tryPush(i);
-      tryPush((size - 1) * size + i);
-      tryPush(i * size);
-      tryPush(i * size + (size - 1));
-    }
-
-    while (queue.length) {
-      const cur = queue.shift();
-      const x = cur % size;
-      const y = Math.floor(cur / size);
-      if (x > 0) tryPush(cur - 1);
-      if (x < size - 1) tryPush(cur + 1);
-      if (y > 0) tryPush(cur - size);
-      if (y < size - 1) tryPush(cur + size);
-    }
-
+    // Buang background luar maupun lubang di dalam gagang yang mirip bgHex
     const mask = Array(total).fill(true);
     for (let i = 0; i < total; i++) {
-      if (isBgLike[i]) mask[i] = false;
+      if (colorDist(target[i], bgHex) <= 38) {
+        mask[i] = false;
+      }
     }
     return mask;
   }
@@ -207,12 +214,12 @@ export class MosaicEngine {
     this.remainingSec = this.timeLimitSec;
     this.score = 0;
 
+    // Nearest-neighbor agar batas kotak pixel tajam dan tidak bocor ke tetangga
     const tmp = document.createElement("canvas");
     tmp.width = gridSize;
     tmp.height = gridSize;
     const tctx = tmp.getContext("2d");
-    tctx.imageSmoothingEnabled = true;
-    tctx.imageSmoothingQuality = "high";
+    tctx.imageSmoothingEnabled = false;
 
     const minSide = Math.min(img.width, img.height);
     const sx = (img.width - minSide) / 2;
@@ -226,9 +233,9 @@ export class MosaicEngine {
     }
 
     this.objectMask = this.buildObjectMask(rawTarget, gridSize);
-    this.targetGrid = rawTarget.map((hex, i) =>
-      this.objectMask[i] ? snapToCoreHex(...Object.values(hexToRgb(hex))) : hex
-    );
+    const { mapped, palette } = buildAdaptivePalette(rawTarget, this.objectMask, 9);
+
+    this.targetGrid = mapped;
     this.placedGrid = Array(gridSize * gridSize).fill(false);
 
     for (let i = 0; i < this.targetGrid.length; i++) {
@@ -242,7 +249,7 @@ export class MosaicEngine {
       freq.set(hex, (freq.get(hex) || 0) + 1);
     }
 
-    this.palette = [...freq.entries()]
+    const sortedPalette = [...freq.entries()]
       .sort((a, b) => {
         const aMud = isShadowOrMuddy(a[0]) ? 1 : 0;
         const bMud = isShadowOrMuddy(b[0]) ? 1 : 0;
@@ -250,6 +257,8 @@ export class MosaicEngine {
         return b[1] - a[1];
       })
       .map(([hex]) => hex);
+
+    this.palette = sortedPalette.length ? sortedPalette : palette;
 
     this.buildNextColorBatch();
     this.draw();
@@ -714,7 +723,6 @@ export class MosaicEngine {
     const rad = size >= 40 ? 0.8 : size >= 32 ? 1.2 : 2.2;
     this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
 
-    // Gambar objek tajam (tanpa blur) di lapisan dasar sebagai panduan strategi
     if (this.sourceImg) {
       const minSide = Math.min(this.sourceImg.width, this.sourceImg.height);
       const sx = (this.sourceImg.width - minSide) / 2;
