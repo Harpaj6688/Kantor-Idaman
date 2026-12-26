@@ -26,7 +26,6 @@ class SoftSoundFX {
   playTurnSignalTick(pitchBoost = 0) {
     const ctx = this.ensureCtx();
     if (!ctx) return;
-
     const now = ctx.currentTime;
     const osc = ctx.createOscillator();
     const filter = ctx.createBiquadFilter();
@@ -47,7 +46,6 @@ class SoftSoundFX {
     osc.connect(filter);
     filter.connect(gain);
     gain.connect(ctx.destination);
-
     osc.start(now);
     osc.stop(now + 0.07);
   }
@@ -55,7 +53,6 @@ class SoftSoundFX {
   playColorDoneChime() {
     const ctx = this.ensureCtx();
     if (!ctx) return;
-
     const now = ctx.currentTime;
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
@@ -70,7 +67,6 @@ class SoftSoundFX {
 
     osc.connect(gain);
     gain.connect(ctx.destination);
-
     osc.start(now);
     osc.stop(now + 0.2);
   }
@@ -94,51 +90,48 @@ export class MosaicEngine {
     this.timeExpired = false;
     this.score = 0;
     this.bgColor = null;
-
     this.sourceImg = null;
     this.ghostAlpha = 0;
 
-    // Mode & Timer (2x Fast = 180 detik, hanya jalan saat aktif)
     this.mode = "normal"; // "normal" | "fast2x"
     this.timeLimitSec = 180;
     this.remainingSec = 180;
     this.timerActive = false;
     this.clockInterval = null;
 
-    // Runner & mini office worker animation
     this.runnerTimer = null;
-    this.isRunning = false;
+    this.isDelivering = false;
     this.isPaused = false;
-    this.colorSwitchPauseUntil = 0;
     this.pendingCells = [];
-    this.worker = null; // { x, y, targetX, targetY, hex, stepPhase }
+    this.worker = null;
     this.stepCounter = 0;
   }
 
-  stopAllTimers() {
+  stopDelivery() {
     if (this.runnerTimer) {
       clearInterval(this.runnerTimer);
       this.runnerTimer = null;
     }
+    this.isDelivering = false;
+  }
+
+  stopClock() {
     if (this.clockInterval) {
       clearInterval(this.clockInterval);
       this.clockInterval = null;
     }
-    this.isRunning = false;
     this.timerActive = false;
   }
 
   detectBackgroundColor(target, size) {
     const edgeCounts = new Map();
     const bump = (hex, w = 1) => edgeCounts.set(hex, (edgeCounts.get(hex) || 0) + w);
-
     for (let i = 0; i < size; i++) {
       bump(target[i], 3);
       bump(target[(size - 1) * size + i], 3);
       bump(target[i * size], 3);
       bump(target[i * size + (size - 1)], 3);
     }
-
     const totalCounts = new Map();
     for (const hex of target) totalCounts.set(hex, (totalCounts.get(hex) || 0) + 1);
 
@@ -158,13 +151,14 @@ export class MosaicEngine {
   }
 
   loadFromImage(img, gridSize) {
-    this.stopAllTimers();
+    this.stopDelivery();
+    this.stopClock();
     this.sourceImg = img;
     this.ghostAlpha = 0;
     this.isPaused = false;
     this.timeExpired = false;
     this.completed = false;
-    this.colorSwitchPauseUntil = 0;
+    this.worker = null;
 
     const tmp = document.createElement("canvas");
     tmp.width = gridSize;
@@ -181,7 +175,6 @@ export class MosaicEngine {
     const data = tctx.getImageData(0, 0, gridSize, gridSize).data;
     const target = [];
     const paletteSet = new Set();
-
     for (let i = 0; i < gridSize * gridSize; i++) {
       const hex = quantizeHex(data[i * 4], data[i * 4 + 1], data[i * 4 + 2]);
       target.push(hex);
@@ -205,23 +198,13 @@ export class MosaicEngine {
       const hex = target[i];
       freq.set(hex, (freq.get(hex) || 0) + 1);
     }
-
-    this.palette = [...freq.entries()]
-      .sort((a, b) => b[1] - a[1])
-      .map(([hex]) => hex);
+    this.palette = [...freq.entries()].sort((a, b) => b[1] - a[1]).map(([hex]) => hex);
 
     this.remainingSec = this.timeLimitSec;
     this.score = 0;
-    this.worker = null;
     this.buildNextColorBatch();
     this.draw();
-
-    // Default: mulai pelan tanpa memaksa timer 2x jalan
-    if (this.mode === "normal") {
-      this.startRunner();
-    } else {
-      this.onUpdate?.({ type: "status" });
-    }
+    this.onUpdate?.({ type: "status" });
   }
 
   buildNextColorBatch() {
@@ -229,7 +212,7 @@ export class MosaicEngine {
     this.colorOptions = remaining.slice(0, 10);
     this.currentColorIdx = 0;
     this.selectedColor = this.colorOptions[0] || null;
-    this.pendingCells = this.selectedColor ? this.collectCellsForColor(this.selectedColor) : [];
+    this.pendingCells = [];
     this.onUpdate?.({ type: "queue" });
   }
 
@@ -259,27 +242,17 @@ export class MosaicEngine {
     return this.sfx.muted;
   }
 
-  // Default normal (pelan + orang kantoran)
   setNormalMode() {
     this.mode = "normal";
-    this.timerActive = false;
-    if (this.clockInterval) {
-      clearInterval(this.clockInterval);
-      this.clockInterval = null;
-    }
+    this.stopClock();
     this.isPaused = false;
-    if (!this.completed && !this.timeExpired) {
-      this.startRunner();
-    }
     this.onUpdate?.({ type: "status" });
   }
 
-  // Klik 2x Fast -> aktifkan countdown 3 menit (180s) & jalankan pengiriman cepat
   activateFast2xMode() {
     if (this.completed || this.timeExpired) return;
     this.mode = "fast2x";
     this.isPaused = false;
-
     if (!this.timerActive) {
       this.timerActive = true;
       this.clockInterval = setInterval(() => {
@@ -288,7 +261,8 @@ export class MosaicEngine {
         if (this.remainingSec <= 0) {
           this.remainingSec = 0;
           this.timeExpired = true;
-          this.stopAllTimers();
+          this.stopDelivery();
+          this.stopClock();
           this.draw();
           this.onUpdate?.({ type: "timeout" });
           return;
@@ -296,70 +270,53 @@ export class MosaicEngine {
         this.onUpdate?.({ type: "timer" });
       }, 1000);
     }
-
-    this.startRunner();
     this.onUpdate?.({ type: "status" });
   }
 
   togglePause() {
     if (this.completed || this.timeExpired) return false;
     this.isPaused = !this.isPaused;
-    if (this.isPaused) {
-      if (this.runnerTimer) {
-        clearInterval(this.runnerTimer);
-        this.runnerTimer = null;
-      }
-      this.isRunning = false;
-    } else {
-      this.startRunner();
-    }
     this.onUpdate?.({ type: "status" });
     return this.isPaused;
   }
 
-  startRunner() {
-    if (this.runnerTimer) {
-      clearInterval(this.runnerTimer);
-      this.runnerTimer = null;
-    }
-    if (this.completed || this.timeExpired || this.isPaused) return;
+  // Dipanggil saat USER klik warna di tray
+  deliverColor(hex) {
+    if (this.completed || this.timeExpired || this.isPaused || this.isDelivering) return;
+    const cells = this.collectCellsForColor(hex);
+    if (!cells.length) return;
 
-    this.isRunning = true;
+    const idxInOptions = this.colorOptions.indexOf(hex);
+    if (idxInOptions >= 0) this.currentColorIdx = idxInOptions;
+    this.selectedColor = hex;
+    this.pendingCells = cells;
+    this.isDelivering = true;
+
     const isFast = this.mode === "fast2x";
-    // Default normal jauh lebih pelan supaya transisi warna & orang kantoran kelihatan
-    const intervalMs = isFast ? 42 : 240;
-    const switchDelayMs = isFast ? 220 : 950;
+    const intervalMs = isFast ? 38 : 220;
+    const batch = isFast ? 2 : 1;
+    const cellSize = this.canvas.width / this.gridSize;
+
+    this.onUpdate?.({ type: "queue" });
 
     this.runnerTimer = setInterval(() => {
       if (this.isPaused || this.completed || this.timeExpired) return;
-      if (performance.now() < this.colorSwitchPauseUntil) return;
 
       if (!this.pendingCells.length) {
+        this.stopDelivery();
         this.sfx.playColorDoneChime();
-        this.currentColorIdx += 1;
 
-        if (this.currentColorIdx >= this.colorOptions.length) {
-          const stillHasRemaining = this.palette.some((hex) => this.countRemaining(hex) > 0);
-          if (stillHasRemaining) {
-            this.buildNextColorBatch();
-            this.colorSwitchPauseUntil = performance.now() + switchDelayMs;
-            return;
-          } else {
-            this.finishLevel();
-            return;
-          }
-        } else {
-          this.selectedColor = this.colorOptions[this.currentColorIdx];
-          this.pendingCells = this.collectCellsForColor(this.selectedColor);
-          this.colorSwitchPauseUntil = performance.now() + switchDelayMs;
-          this.onUpdate?.({ type: "queue" });
-          this.draw();
-          return;
+        const stillHasRemaining = this.palette.some((c) => this.countRemaining(c) > 0);
+        if (!stillHasRemaining) {
+          this.completed = true;
+          this.stopClock();
+        } else if (this.colorOptions.every((c) => this.countRemaining(c) === 0)) {
+          this.buildNextColorBatch();
         }
+        this.draw();
+        this.onUpdate?.({ type: "queue" });
+        return;
       }
-
-      const batch = isFast ? 2 : 1;
-      const cellSize = this.canvas.width / this.gridSize;
 
       for (let b = 0; b < batch && this.pendingCells.length; b++) {
         const idx = this.pendingCells.shift();
@@ -367,7 +324,6 @@ export class MosaicEngine {
 
         const targetX = (idx % this.gridSize) * cellSize + cellSize / 2;
         const targetY = Math.floor(idx / this.gridSize) * cellSize + cellSize / 2;
-
         const prevX = this.worker ? this.worker.x : this.canvas.width * 0.5;
         const prevY = this.worker ? this.worker.y : this.canvas.height + 6;
 
@@ -377,17 +333,15 @@ export class MosaicEngine {
           x: targetX,
           y: targetY,
           hex: this.selectedColor,
-          stepPhase: (this.stepCounter % 2 === 0 ? 1 : -1)
+          stepPhase: this.stepCounter % 2 === 0 ? 1 : -1
         };
 
         this.placedGrid[idx] = true;
         this.score += isFast ? 20 : 10;
         this.stepCounter += 1;
 
-        if (isFast) {
-          if (this.stepCounter % 3 === 1) this.sfx.playTurnSignalTick(this.stepCounter % 8);
-        } else {
-          this.sfx.playTurnSignalTick(this.stepCounter % 6);
+        if (isFast ? this.stepCounter % 3 === 1 : this.stepCounter % 2 === 1) {
+          this.sfx.playTurnSignalTick(this.stepCounter % 8);
         }
       }
 
@@ -396,62 +350,41 @@ export class MosaicEngine {
     }, intervalMs);
   }
 
-  finishLevel() {
-    this.stopAllTimers();
-    this.completed = true;
-    this.draw();
-  }
-
   drawRoundedPiece(x, y, size, radius, fill, stroke) {
     const r = Math.min(radius, size / 2);
     this.ctx.beginPath();
     this.ctx.roundRect(x, y, size, size, r);
-    if (fill) {
-      this.ctx.fillStyle = fill;
-      this.ctx.fill();
-    }
-    if (stroke) {
-      this.ctx.strokeStyle = stroke;
-      this.ctx.stroke();
-    }
+    if (fill) { this.ctx.fillStyle = fill; this.ctx.fill(); }
+    if (stroke) { this.ctx.strokeStyle = stroke; this.ctx.stroke(); }
   }
 
-  // Mini figur orang kantoran yang diskalakan sesuai ukuran grid
   drawMiniOfficeWorker(worker, cellSize) {
     if (!worker || this.completed) return;
     const scale = Math.max(0.55, Math.min(1.35, cellSize / 24));
     const ctx = this.ctx;
-
     ctx.save();
     ctx.translate(worker.x, worker.y);
     ctx.scale(scale, scale);
 
-    // Kaki melangkah kecil
     ctx.strokeStyle = "#1f2937";
     ctx.lineWidth = 2.2;
     ctx.beginPath();
-    ctx.moveTo(-2, 3);
-    ctx.lineTo(-4 + worker.stepPhase * 2, 9);
-    ctx.moveTo(2, 3);
-    ctx.lineTo(4 - worker.stepPhase * 2, 9);
+    ctx.moveTo(-2, 3); ctx.lineTo(-4 + worker.stepPhase * 2, 9);
+    ctx.moveTo(2, 3);  ctx.lineTo(4 - worker.stepPhase * 2, 9);
     ctx.stroke();
 
-    // Badan kemeja kantor + warna paket yang dibawa
     ctx.fillStyle = "#f8fafc";
     ctx.fillRect(-5, -4, 10, 8);
     ctx.fillStyle = worker.hex || "#4ea8de";
     ctx.fillRect(-3.5, -2.5, 7, 5);
 
-    // Kepala
     ctx.fillStyle = "#fde68a";
     ctx.beginPath();
     ctx.arc(0, -8, 4.2, 0, Math.PI * 2);
     ctx.fill();
 
-    // Rambut/topi kantor tipis
     ctx.fillStyle = "#0f172a";
     ctx.fillRect(-4, -12, 8, 2.5);
-
     ctx.restore();
   }
 
@@ -490,13 +423,15 @@ export class MosaicEngine {
       }
     }
 
-    if (this.mode === "normal") {
+    if (this.mode === "normal" && this.isDelivering) {
       this.drawMiniOfficeWorker(this.worker, cell);
     }
 
     const pct = Math.round((done / (size * size)) * 100);
     if (done === size * size && !this.completed) {
-      this.finishLevel();
+      this.completed = true;
+      this.stopDelivery();
+      this.stopClock();
     }
 
     if (this.completed && this.sourceImg) {
