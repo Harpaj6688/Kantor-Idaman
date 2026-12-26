@@ -16,7 +16,11 @@ export class MosaicEngine {
     this.activeQueue = [];
     this.selectedColor = null;
     this.completed = false;
+    this.gameOver = false;
     this.wrongFlash = null;
+    this.score = 0;
+    this.combo = 0;
+    this.lives = 5;
   }
 
   loadFromImage(img, gridSize) {
@@ -45,9 +49,21 @@ export class MosaicEngine {
     this.placedGrid = Array(gridSize * gridSize).fill(false);
     this.palette = [...paletteSet];
     this.completed = false;
+    this.gameOver = false;
     this.wrongFlash = null;
+    this.score = 0;
+    this.combo = 0;
+    this.lives = 5;
     this.rollQueue();
     this.draw();
+  }
+
+  countRemaining(hex) {
+    let count = 0;
+    for (let i = 0; i < this.targetGrid.length; i++) {
+      if (!this.placedGrid[i] && this.targetGrid[i] === hex) count++;
+    }
+    return count;
   }
 
   rollQueue() {
@@ -68,11 +84,12 @@ export class MosaicEngine {
 
   selectColor(hex) {
     this.selectedColor = hex;
+    this.draw(); // langsung refresh highlight clue di grid
     this.onUpdate?.({ type: "queue" });
   }
 
   handleTap(clientX, clientY) {
-    if (!this.selectedColor || this.completed) return;
+    if (!this.selectedColor || this.completed || this.gameOver) return;
     const rect = this.canvas.getBoundingClientRect();
     const x = Math.floor(((clientX - rect.left) * (this.canvas.width / rect.width)) / (this.canvas.width / this.gridSize));
     const y = Math.floor(((clientY - rect.top) * (this.canvas.height / rect.height)) / (this.canvas.height / this.gridSize));
@@ -83,11 +100,18 @@ export class MosaicEngine {
 
     if (this.targetGrid[idx] === this.selectedColor) {
       this.placedGrid[idx] = true;
-      const stillNeeds = this.targetGrid.some((hex, i) => !this.placedGrid[i] && hex === this.selectedColor);
+      this.combo += 1;
+      this.score += 10 * this.combo;
+
+      const stillNeeds = this.countRemaining(this.selectedColor) > 0;
       if (!stillNeeds) this.rollQueue();
+      else this.onUpdate?.({ type: "queue" }); // update angka sisa
       this.draw();
     } else {
+      this.combo = 0;
+      this.lives -= 1;
       this.wrongFlash = { x, y, until: performance.now() + 260 };
+      if (this.lives <= 0) this.gameOver = true;
       this.draw();
       setTimeout(() => {
         if (this.wrongFlash && performance.now() >= this.wrongFlash.until) {
@@ -112,10 +136,21 @@ export class MosaicEngine {
         this.ctx.fillStyle = this.targetGrid[i];
         this.ctx.fillRect(x + 1, y + 1, cell - 2, cell - 2);
       } else {
-        this.ctx.fillStyle = "#161a20";
+        const isHint = this.targetGrid[i] === this.selectedColor;
+        this.ctx.fillStyle = isHint ? "#232a35" : "#161a20";
         this.ctx.fillRect(x + 1, y + 1, cell - 2, cell - 2);
-        this.ctx.strokeStyle = "#2d3540";
+        this.ctx.strokeStyle = isHint ? "#6b7280" : "#2d3540";
         this.ctx.strokeRect(x + 1, y + 1, cell - 2, cell - 2);
+
+        // Titik clue kecil di tengah slot yang cocok dengan warna aktif
+        if (isHint) {
+          this.ctx.fillStyle = this.selectedColor;
+          this.ctx.globalAlpha = 0.55;
+          this.ctx.beginPath();
+          this.ctx.arc(x + cell / 2, y + cell / 2, Math.max(3, cell * 0.14), 0, Math.PI * 2);
+          this.ctx.fill();
+          this.ctx.globalAlpha = 1;
+        }
       }
     }
 
@@ -133,6 +168,14 @@ export class MosaicEngine {
 
     const pct = Math.round((done / (size * size)) * 100);
     if (done === size * size) this.completed = true;
-    this.onUpdate?.({ type: "progress", pct, completed: this.completed });
+    this.onUpdate?.({
+      type: "progress",
+      pct,
+      completed: this.completed,
+      gameOver: this.gameOver,
+      score: this.score,
+      combo: this.combo,
+      lives: this.lives
+    });
   }
 }
