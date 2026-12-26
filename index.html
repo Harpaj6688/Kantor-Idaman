@@ -89,26 +89,31 @@
       fast2xBtn.classList.toggle("active-mode", engine.mode === "fast2x");
       pauseBtn.textContent = engine.isPaused ? "Resume" : "Pause";
 
+      if (ev.type === "locked") {
+        statusMsg.textContent = "Warna ini masih terkunci (🔒). Selesaikan cicilan warna lain dulu.";
+        return;
+      }
+
       if (ev.type === "queue") {
         colorTray.innerHTML = "";
-       engine.colorOptions.forEach((hex, idx) => {
-  const btn = document.createElement("button");
-  const left = engine.countRemaining(hex);
-  const isLocked = engine.isColorLocked(hex);
-  const isActive = idx === engine.currentColorIdx;
-  const isDone = left === 0;
-  btn.className = "swatch" + (isActive ? " active" : "");
-  btn.style.background = hex;
-  btn.style.opacity = isDone ? "0.35" : isLocked ? "0.65" : "1";
-  btn.textContent = isDone ? "✓" : isLocked ? `🔒${left}` : left;
-  btn.style.color = "#fff";
-  btn.style.fontWeight = "700";
-  btn.style.fontSize = "11px";
-  btn.style.textShadow = "0 1px 3px rgba(0,0,0,0.85)";
-  btn.disabled = engine.isDelivering || isDone || engine.isPaused || engine.completed || engine.timeExpired;
-  btn.onclick = () => engine.deliverColor(hex);
-  colorTray.appendChild(btn);
-});
+        engine.colorOptions.forEach((hex, idx) => {
+          const btn = document.createElement("button");
+          const left = engine.countRemaining(hex);
+          const isLocked = typeof engine.isColorLocked === "function" ? engine.isColorLocked(hex) : false;
+          const isActive = idx === engine.currentColorIdx;
+          const isDone = left === 0;
+          btn.className = "swatch" + (isActive ? " active" : "");
+          btn.style.background = hex;
+          btn.style.opacity = isDone ? "0.35" : isLocked ? "0.65" : "1";
+          btn.textContent = isDone ? "✓" : isLocked ? `🔒${left}` : left;
+          btn.style.color = "#fff";
+          btn.style.fontWeight = "700";
+          btn.style.fontSize = "11px";
+          btn.style.textShadow = "0 1px 3px rgba(0,0,0,0.85)";
+          btn.disabled = engine.isDelivering || isDone || engine.isPaused || engine.completed || engine.timeExpired;
+          btn.onclick = () => engine.deliverColor(hex);
+          colorTray.appendChild(btn);
+        });
       }
 
       if (ev.type === "progress" || ev.type === "timer" || ev.type === "status" || ev.type === "timeout") {
@@ -159,10 +164,14 @@
       const img = new Image();
       img.onload = () => {
         statusMsg.textContent = "";
-        engine.loadFromImage(img, cfg.grid);
+        try {
+          engine.loadFromImage(img, cfg.grid);
+        } catch (err) {
+          statusMsg.textContent = `Engine error: ${err?.message || err}`;
+        }
       };
       img.onerror = () => {
-        statusMsg.textContent = `Asset gagal dimuat: ${cfg.asset} (cek nama file/folder)`;
+        statusMsg.textContent = `Asset gagal dimuat: ${cfg.asset} (pakai fallback)`;
         const c = document.createElement("canvas");
         c.width = cfg.grid;
         c.height = cfg.grid;
@@ -173,7 +182,7 @@
         g.fillRect(1, 1, cfg.grid - 2, Math.max(2, Math.floor(cfg.grid / 2)));
         engine.loadFromImage(c, cfg.grid);
       };
-      img.src = cfg.asset;
+      img.src = `${cfg.asset}?v=${Date.now()}`;
     }
 
     document.getElementById("startBtn").onclick = () => {
