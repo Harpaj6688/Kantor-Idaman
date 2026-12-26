@@ -5,35 +5,93 @@ export function getBufferCapacityByTier(tier = "Easy") {
   return 3;
 }
 
-export function findPathToCell(gridSize, placedGrid, targetIdx, objectMask = null) {
+// Flood-fill ruang terbuka yang bisa dilewati kurir: area luar + sel yang sudah terisi
+export function getWalkableOpenSet(gridSize, placedGrid, objectMask = null) {
   const total = gridSize * gridSize;
-  if (targetIdx < 0 || targetIdx >= total) return null;
-  if (placedGrid[targetIdx]) return null;
-
-  const isWalkable = (idx) => {
-    if (idx === targetIdx) return true;
-    if (objectMask) {
-      return !objectMask[idx] || !placedGrid[idx];
-    }
-    return !placedGrid[idx];
-  };
-
-  const parent = new Int32Array(total).fill(-1);
-  const visited = new Uint8Array(total);
+  const open = new Uint8Array(total);
   const queue = [];
 
-  const pushEdge = (idx) => {
-    if (!visited[idx] && isWalkable(idx)) {
-      visited[idx] = 1;
+  const isPassable = (idx) => {
+    if (objectMask && !objectMask[idx]) return true;
+    return Boolean(placedGrid[idx]);
+  };
+
+  const pushPassable = (idx) => {
+    if (!open[idx] && isPassable(idx)) {
+      open[idx] = 1;
       queue.push(idx);
     }
   };
 
   for (let i = 0; i < gridSize; i++) {
-    pushEdge(i);
-    pushEdge((gridSize - 1) * gridSize + i);
-    pushEdge(i * gridSize);
-    pushEdge(i * gridSize + (gridSize - 1));
+    pushPassable(i);
+    pushPassable((gridSize - 1) * gridSize + i);
+    pushPassable(i * gridSize);
+    pushPassable(i * gridSize + (gridSize - 1));
+  }
+
+  while (queue.length) {
+    const cur = queue.shift();
+    const x = cur % gridSize;
+    const y = Math.floor(cur / gridSize);
+    if (x > 0) pushPassable(cur - 1);
+    if (x < gridSize - 1) pushPassable(cur + 1);
+    if (y > 0) pushPassable(cur - gridSize);
+    if (y < gridSize - 1) pushPassable(cur + gridSize);
+  }
+
+  return open;
+}
+
+// Sel dianggap terbuka (exposed) jika bersentuhan 4-arah dengan ruang terbuka yang sudah dilalui BFS
+export function isCellExposedFromOpenSet(gridSize, targetIdx, openSet) {
+  const x = targetIdx % gridSize;
+  const y = Math.floor(targetIdx / gridSize);
+  if (x === 0 || x === gridSize - 1 || y === 0 || y === gridSize - 1) return true;
+  if (x > 0 && openSet[targetIdx - 1]) return true;
+  if (x < gridSize - 1 && openSet[targetIdx + 1]) return true;
+  if (y > 0 && openSet[targetIdx - gridSize]) return true;
+  if (y < gridSize - 1 && openSet[targetIdx + gridSize]) return true;
+  return false;
+}
+
+// BFS ketat: hanya melewati area luar (!objectMask) atau sel yang sudah terisi (placedGrid)
+export function findPathToCell(gridSize, placedGrid, targetIdx, objectMask = null, opts = {}) {
+  const total = gridSize * gridSize;
+  if (targetIdx < 0 || targetIdx >= total) return null;
+  if (placedGrid[targetIdx]) return null;
+
+  const allowPocketFallback = Boolean(opts.allowPocketFallback);
+  const openSet = getWalkableOpenSet(gridSize, placedGrid, objectMask);
+
+  // Jika tidak diizinkan fallback kantong, sel target wajib bersentuhan dengan area terbuka
+  if (!allowPocketFallback && !isCellExposedFromOpenSet(gridSize, targetIdx, openSet)) {
+    return null;
+  }
+
+  const parent = new Int32Array(total).fill(-1);
+  const visited = new Uint8Array(total);
+  const queue = [];
+
+  const isPassable = (idx) => {
+    if (idx === targetIdx) return true;
+    if (objectMask && !objectMask[idx]) return true;
+    return Boolean(placedGrid[idx]);
+  };
+
+  const pushNode = (idx, from = -1) => {
+    if (!visited[idx] && isPassable(idx)) {
+      visited[idx] = 1;
+      parent[idx] = from;
+      queue.push(idx);
+    }
+  };
+
+  for (let i = 0; i < gridSize; i++) {
+    pushNode(i);
+    pushNode((gridSize - 1) * gridSize + i);
+    pushNode(i * gridSize);
+    pushNode(i * gridSize + (gridSize - 1));
   }
 
   let reached = false;
@@ -46,22 +104,26 @@ export function findPathToCell(gridSize, placedGrid, targetIdx, objectMask = nul
 
     const x = cur % gridSize;
     const y = Math.floor(cur / gridSize);
-    const nexts = [];
-    if (x > 0) nexts.push(cur - 1);
-    if (x < gridSize - 1) nexts.push(cur + 1);
-    if (y > 0) nexts.push(cur - gridSize);
-    if (y < gridSize - 1) nexts.push(cur + gridSize);
-
-    for (const n of nexts) {
-      if (!visited[n] && isWalkable(n)) {
-        visited[n] = 1;
-        parent[n] = cur;
-        queue.push(n);
-      }
-    }
+    if (x > 0) pushNode(cur - 1, cur);
+    if (x < gridSize - 1) pushNode(cur + 1, cur);
+    if (y > 0) pushNode(cur - gridSize, cur);
+    if (y < gridSize - 1) pushNode(cur + gridSize, cur);
   }
 
-  if (!reached) return null;
+  if (!reached) {
+    if (!allowPocketFallback) return null;
+    // Fallback kantong terakhir: jalur lurus dari tepi terdekat agar tidak softlock
+    const tx = targetIdx % gridSize;
+    const ty = Math.floor(targetIdx / gridSize);
+    const edges = [
+      { idx: ty * gridSize, d: tx },
+      { idx: ty * gridSize + (gridSize - 1), d: gridSize - 1 - tx },
+      { idx: tx, d: ty },
+      { idx: (gridSize - 1) * gridSize + tx, d: gridSize - 1 - ty }
+    ];
+    edges.sort((a, b) => a.d - b.d);
+    return edges[0].idx === targetIdx ? [targetIdx] : [edges[0].idx, targetIdx];
+  }
 
   const path = [];
   let cur = targetIdx;
@@ -86,7 +148,7 @@ export function isBufferDeadlocked(
     for (let i = 0; i < targetGrid.length; i++) {
       if (objectMask && !objectMask[i]) continue;
       if (!placedGrid[i] && targetGrid[i] === hex) {
-        const p = findPathToCell(gridSize, placedGrid, i, objectMask);
+        const p = findPathToCell(gridSize, placedGrid, i, objectMask, { allowPocketFallback: false });
         if (p && p.length > 0) return true;
       }
     }
