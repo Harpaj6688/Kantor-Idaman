@@ -13,6 +13,21 @@ function quantizeHex(r, g, b) {
   return `#${hex(q(r))}${hex(q(g))}${hex(q(b))}`;
 }
 
+function hexToRgb(hex) {
+  const clean = (hex || "#000000").replace("#", "");
+  return {
+    r: parseInt(clean.slice(0, 2), 16) || 0,
+    g: parseInt(clean.slice(2, 4), 16) || 0,
+    b: parseInt(clean.slice(4, 6), 16) || 0
+  };
+}
+
+function colorDist(a, b) {
+  const ra = hexToRgb(a);
+  const rb = hexToRgb(b);
+  return Math.hypot(ra.r - rb.r, ra.g - rb.g, ra.b - rb.b);
+}
+
 export class MosaicEngine {
   constructor(canvas, onUpdate) {
     this.canvas = canvas;
@@ -22,6 +37,7 @@ export class MosaicEngine {
 
     this.gridSize = 16;
     this.targetGrid = [];
+    this.objectMask = [];
     this.placedGrid = [];
     this.palette = [];
     this.colorOptions = [];
@@ -33,7 +49,6 @@ export class MosaicEngine {
     this.bgColor = null;
     this.sourceImg = null;
 
-    // Mode & timer (2x Fast = 180s, jalan hanya saat aktif)
     this.mode = "normal";
     this.timeLimitSec = 180;
     this.remainingSec = 180;
@@ -42,7 +57,6 @@ export class MosaicEngine {
     this.isPaused = false;
     this.timeExpired = false;
 
-    // Slot buffer (Easy: 3, Medium: 4, Hard: 5) + animasi jalan kurir
     this.slotCapacity = 3;
     this.slots = [];
     this.walkPath = [];
@@ -90,7 +104,7 @@ export class MosaicEngine {
   }
 
   isCellReachableFromOutside(idx, openSet = null) {
-    if (this.placedGrid[idx]) return false;
+    if (!this.objectMask[idx] || this.placedGrid[idx]) return false;
     const size = this.gridSize;
     const open = openSet || this.getOutsideOpenSet();
     const x = idx % size;
@@ -128,31 +142,64 @@ export class MosaicEngine {
     this.timerActive = false;
   }
 
-  detectBackgroundColor(target, size) {
-    const edgeCounts = new Map();
-    const bump = (hex, w = 1) => edgeCounts.set(hex, (edgeCounts.get(hex) || 0) + w);
+  buildObjectMask(target, size) {
+    const total = size * size;
+    const edgeColors = [];
     for (let i = 0; i < size; i++) {
-      bump(target[i], 3);
-      bump(target[(size - 1) * size + i], 3);
-      bump(target[i * size], 3);
-      bump(target[i * size + (size - 1)], 3);
+      edgeColors.push(target[i]);
+      edgeColors.push(target[(size - 1) * size + i]);
+      edgeColors.push(target[i * size]);
+      edgeColors.push(target[i * size + (size - 1)]);
     }
-    const totalCounts = new Map();
-    for (const hex of target) totalCounts.set(hex, (totalCounts.get(hex) || 0) + 1);
 
-    let bestHex = null;
-    let bestScore = -1;
-    for (const [hex, edgeWeight] of edgeCounts.entries()) {
-      const total = totalCounts.get(hex) || 0;
-      if (total / (size * size) >= 0.16) {
-        const score = edgeWeight + total * 0.5;
-        if (score > bestScore) {
-          bestScore = score;
-          bestHex = hex;
-        }
+    const freq = new Map();
+    for (const c of edgeColors) freq.set(c, (freq.get(c) || 0) + 1);
+    let bgHex = target[0];
+    let best = -1;
+    for (const [hex, cnt] of freq.entries()) {
+      if (cnt > best) {
+        best = cnt;
+        bgHex = hex;
       }
     }
-    return bestHex;
+    this.bgColor = bgHex;
+
+    // Flood-fill dari tepi luar: sel yang mirip background di area luar dianggap BUKAN objek
+    const visited = new Uint8Array(total);
+    const isBgLike = new Uint8Array(total);
+    const queue = [];
+
+    const tryPush = (idx) => {
+      if (visited[idx]) return;
+      if (colorDist(target[idx], bgHex) <= 56) {
+        visited[idx] = 1;
+        isBgLike[idx] = 1;
+        queue.push(idx);
+      }
+    };
+
+    for (let i = 0; i < size; i++) {
+      tryPush(i);
+      tryPush((size - 1) * size + i);
+      tryPush(i * size);
+      tryPush(i * size + (size - 1));
+    }
+
+    while (queue.length) {
+      const cur = queue.shift();
+      const x = cur % size;
+      const y = Math.floor(cur / size);
+      if (x > 0) tryPush(cur - 1);
+      if (x < size - 1) tryPush(cur + 1);
+      if (y > 0) tryPush(cur - size);
+      if (y < size - 1) tryPush(cur + size);
+    }
+
+    const mask = Array(total).fill(true);
+    for (let i = 0; i < total; i++) {
+      if (isBgLike[i]) mask[i] = false;
+    }
+    return mask;
   }
 
   loadFromImage(img, gridSize, tier = "Easy") {
@@ -190,18 +237,17 @@ export class MosaicEngine {
     }
 
     this.targetGrid = target;
+    this.objectMask = this.buildObjectMask(target, gridSize);
     this.placedGrid = Array(gridSize * gridSize).fill(false);
 
-    this.bgColor = this.detectBackgroundColor(target, gridSize);
-    if (this.bgColor) {
-      for (let i = 0; i < target.length; i++) {
-        if (target[i] === this.bgColor) this.placedGrid[i] = true;
-      }
+    // Non-objek langsung ditandai selesai/diabaikan agar tidak pernah disentuh kurir
+    for (let i = 0; i < target.length; i++) {
+      if (!this.objectMask[i]) this.placedGrid[i] = true;
     }
 
     const freq = new Map();
     for (let i = 0; i < target.length; i++) {
-      if (this.placedGrid[i]) continue;
+      if (!this.objectMask[i]) continue;
       const hex = target[i];
       freq.set(hex, (freq.get(hex) || 0) + 1);
     }
@@ -220,7 +266,9 @@ export class MosaicEngine {
     const exposed = remaining.filter(
       (hex) =>
         !excludeSet.has(hex) &&
-        this.targetGrid.some((c, i) => !this.placedGrid[i] && c === hex && this.isCellReachableFromOutside(i, openSet))
+        this.targetGrid.some(
+          (c, i) => this.objectMask[i] && !this.placedGrid[i] && c === hex && this.isCellReachableFromOutside(i, openSet)
+        )
     );
     exposed.sort((a, b) => this.countRemaining(b) - this.countRemaining(a));
     if (exposed.length) return exposed[0];
@@ -248,12 +296,11 @@ export class MosaicEngine {
       }
     }
 
-    // Bersihkan warna di dock yang sudah selesai
     const beforeSlots = this.slots.length;
     this.slots = this.slots.filter((hex) => this.countRemaining(hex) > 0);
     if (this.slots.length !== beforeSlots) changed = true;
 
-    if (!this.colorOptions.includes(this.selectedColor)) {
+    if (!this.colorOptions.includes(this.selectedColor) || this.countRemaining(this.selectedColor) === 0) {
       this.selectedColor = this.colorOptions.find((h) => this.countRemaining(h) > 0) || null;
       this.currentColorIdx = Math.max(0, this.colorOptions.indexOf(this.selectedColor));
     }
@@ -268,7 +315,7 @@ export class MosaicEngine {
 
     const exposedColors = remaining.filter((hex) =>
       this.targetGrid.some(
-        (c, i) => !this.placedGrid[i] && c === hex && this.isCellReachableFromOutside(i, openSet)
+        (c, i) => this.objectMask[i] && !this.placedGrid[i] && c === hex && this.isCellReachableFromOutside(i, openSet)
       )
     );
     exposedColors.sort((a, b) => this.countRemaining(b) - this.countRemaining(a));
@@ -301,7 +348,7 @@ export class MosaicEngine {
   countRemaining(hex) {
     let count = 0;
     for (let i = 0; i < this.targetGrid.length; i++) {
-      if (!this.placedGrid[i] && this.targetGrid[i] === hex) count++;
+      if (this.objectMask[i] && !this.placedGrid[i] && this.targetGrid[i] === hex) count++;
     }
     return count;
   }
@@ -394,7 +441,6 @@ export class MosaicEngine {
     const tx = targetIdx % size;
     const ty = Math.floor(targetIdx / size);
 
-    // Titik awal dari tepi terdekat agar kurir selalu terlihat berjalan masuk
     const edges = [
       { idx: ty * size, d: tx },
       { idx: ty * size + (size - 1), d: size - 1 - tx },
@@ -420,7 +466,7 @@ export class MosaicEngine {
     for (let s = 0; s < this.slots.length; s++) {
       const hex = this.slots[s];
       for (let i = 0; i < this.targetGrid.length; i++) {
-        if (!this.placedGrid[i] && this.targetGrid[i] === hex) {
+        if (this.objectMask[i] && !this.placedGrid[i] && this.targetGrid[i] === hex) {
           const path = findPathToCell(this.gridSize, this.placedGrid, i);
           if (path && path.length > 0) {
             chosenSlotIdx = s;
@@ -522,12 +568,11 @@ export class MosaicEngine {
   }
 
   finishStep(hex, targetIdx) {
-    // Guard keras: hanya isi sel target milik objek yang belum terisi & bukan bgColor
     if (
       targetIdx >= 0 &&
+      this.objectMask[targetIdx] &&
       !this.placedGrid[targetIdx] &&
-      this.targetGrid[targetIdx] === hex &&
-      this.targetGrid[targetIdx] !== this.bgColor
+      this.targetGrid[targetIdx] === hex
     ) {
       this.placedGrid[targetIdx] = true;
       this.score += this.mode === "fast2x" ? 20 : 10;
@@ -570,18 +615,28 @@ export class MosaicEngine {
 
     let done = 0;
     for (let i = 0; i < size * size; i++) {
+      // Murni objek saja: sel non-objek tidak digambar kotak/border
+      if (!this.objectMask[i]) {
+        done++;
+        continue;
+      }
+
       const x = (i % size) * cell;
       const y = Math.floor(i / size) * cell;
       if (this.placedGrid[i]) {
         done++;
-        const isBg = this.targetGrid[i] === this.bgColor;
-        const fill = isBg ? "rgba(255,255,255,0.03)" : this.targetGrid[i];
-        const stroke = isBg ? "rgba(255,255,255,0.04)" : "rgba(255,255,255,0.1)";
-        this.drawRoundedPiece(x + pad, y + pad, cell - pad * 2, rad, fill, stroke);
+        this.drawRoundedPiece(
+          x + pad,
+          y + pad,
+          cell - pad * 2,
+          rad,
+          this.targetGrid[i],
+          "rgba(255,255,255,0.14)"
+        );
       } else {
         const isCurrent = this.targetGrid[i] === this.selectedColor;
-        const bg = isCurrent ? "rgba(78,168,222,0.18)" : "rgba(22,26,32,0.52)";
-        const border = isCurrent ? "#7dd3fc" : "rgba(255,255,255,0.14)";
+        const bg = isCurrent ? "rgba(78,168,222,0.22)" : "rgba(22,26,32,0.58)";
+        const border = isCurrent ? "#7dd3fc" : "rgba(255,255,255,0.22)";
         this.drawRoundedPiece(x + pad, y + pad, cell - pad * 2, rad, bg, border);
       }
     }
