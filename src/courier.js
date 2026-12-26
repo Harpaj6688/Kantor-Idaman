@@ -180,4 +180,3 @@ export function planColorDeliveryBatch(gridSize, targetGrid, placedGrid, hex, qu
 
   return targets;
 }
-}
