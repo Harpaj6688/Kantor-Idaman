@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Kantor Idaman</title>
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+  <div class="wrap">
+    <div class="card" id="entryScreen">
+      <h1>Kantor Idaman</h1>
+      <p>Rakit kepingan kantor dari tantangan warna acak.</p>
+      <div class="row">
+        <input id="usernameInput" placeholder="Masukkan username..." maxlength="20" />
+        <button id="startBtn">Mulai</button>
+      </div>
+    </div>
+
+    <div class="card hidden" id="gameScreen">
+      <div class="meta">
+        <span id="playerLabel">-</span>
+        <span id="progressLabel">0%</span>
+      </div>
+      <div class="row" style="margin-top:0; margin-bottom:10px;">
+        <select id="levelSelect"></select>
+        <button class="secondary" id="nextBtn">Next</button>
+      </div>
+      <canvas id="board" width="480" height="480"></canvas>
+      <div class="tray" id="colorTray"></div>
+      <div class="row">
+        <button class="secondary" id="rerollBtn">Acak Warna</button>
+        <button class="secondary" id="resetBtn">Reset</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module">
+    import { LEVELS } from "./src/levels.js";
+    import { MosaicEngine } from "./src/engine.js";
+
+    const entryScreen = document.getElementById("entryScreen");
+    const gameScreen = document.getElementById("gameScreen");
+    const usernameInput = document.getElementById("usernameInput");
+    const levelSelect = document.getElementById("levelSelect");
+    const colorTray = document.getElementById("colorTray");
+    const board = document.getElementById("board");
+
+    let username = localStorage.getItem("ki_user") || "";
+    let levelIdx = Number(localStorage.getItem("ki_level") || 0);
+    if (username) usernameInput.value = username;
+
+    LEVELS.forEach((cfg, i) => {
+      const opt = document.createElement("option");
+      opt.value = i;
+      opt.textContent = `Lv.${cfg.level} ${cfg.name} (${cfg.tier})`;
+      levelSelect.appendChild(opt);
+    });
+
+    const engine = new MosaicEngine(board, (ev) => {
+      if (ev.type === "queue") {
+        colorTray.innerHTML = "";
+        engine.activeQueue.forEach((hex) => {
+          const btn = document.createElement("button");
+          btn.className = "swatch" + (hex === engine.selectedColor ? " active" : "");
+          btn.style.background = hex;
+          btn.onclick = () => engine.selectColor(hex);
+          colorTray.appendChild(btn);
+        });
+      }
+      if (ev.type === "progress") {
+        document.getElementById("progressLabel").textContent = `${ev.pct}%`;
+        if (ev.completed) {
+          setTimeout(() => alert(`Selesai! ${username} merapikan ${LEVELS[levelIdx].name}.`), 80);
+        }
+      }
+    });
+
+    function loadLevel(idx) {
+      levelIdx = Math.max(0, Math.min(LEVELS.length - 1, idx));
+      localStorage.setItem("ki_level", levelIdx);
+      levelSelect.value = levelIdx;
+      const cfg = LEVELS[levelIdx];
+      document.getElementById("playerLabel").textContent = `${username} • Lv.${cfg.level} ${cfg.name}`;
+
+      const img = new Image();
+      img.crossOrigin = "anonymous";
+      img.onload = () => engine.loadFromImage(img, cfg.grid);
+      img.onerror = () => {
+        // Fallback grid kalau nama file di Asset-Kantor belum sesuai
+        const c = document.createElement("canvas");
+        c.width = cfg.grid; c.height = cfg.grid;
+        const g = c.getContext("2d");
+        g.fillStyle = "#3a4654"; g.fillRect(0, 0, cfg.grid, cfg.grid);
+        g.fillStyle = "#4ea8de"; g.fillRect(1, 1, cfg.grid - 2, Math.max(2, Math.floor(cfg.grid / 2)));
+        engine.loadFromImage(c, cfg.grid);
+      };
+      img.src = cfg.asset;
+    }
+
+    document.getElementById("startBtn").onclick = () => {
+      username = (usernameInput.value || "Karyawan").trim();
+      localStorage.setItem("ki_user", username);
+      entryScreen.classList.add("hidden");
+      gameScreen.classList.remove("hidden");
+      loadLevel(levelIdx);
+    };
+
+    levelSelect.onchange = () => loadLevel(Number(levelSelect.value));
+    document.getElementById("nextBtn").onclick = () => loadLevel((levelIdx + 1) % LEVELS.length);
+    document.getElementById("rerollBtn").onclick = () => engine.rollQueue();
+    document.getElementById("resetBtn").onclick = () => loadLevel(levelIdx);
+    board.onclick = (e) => engine.handleTap(e.clientX, e.clientY);
+  </script>
+</body>
+</html>
