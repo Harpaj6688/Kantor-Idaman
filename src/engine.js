@@ -1,5 +1,6 @@
 import {
   getBufferCapacityByTier,
+  getWalkableOpenSet,
   findPathToCell,
   isBufferDeadlocked,
   drawCourierSprite
@@ -72,6 +73,7 @@ export class MosaicEngine {
     this.placedGrid = [];
     this.palette = [];
     this.colorOptions = [];
+    this.upcomingColors = [];
     this.lockedColors = new Set();
     this.currentColorIdx = 0;
     this.selectedColor = null;
@@ -100,7 +102,6 @@ export class MosaicEngine {
     this.gameOverReason = "";
     this.stepCounter = 0;
 
-    // Mode sapu terus sampai stuck/deadlock (bukan dibatasi 10 sel)
     this.activeColor = null;
     this.activeSource = null; // "tray" | "dock"
   }
@@ -255,28 +256,48 @@ export class MosaicEngine {
     this.onUpdate?.({ type: "status" });
   }
 
-  findNextReachableTargetForColor(hex) {
+  refreshUpcomingPreview() {
+    const cap = Math.max(1, this.slotCapacity || 3);
+    const used = new Set([...this.colorOptions, ...this.slots]);
+    const remaining = this.palette.filter((hex) => this.countRemaining(hex) > 0);
+    const next = remaining.filter((hex) => !used.has(hex));
+    this.upcomingColors = next.slice(0, cap);
+  }
+
+  findNextReachableTargetForColor(hex, allowPocketFallback = false) {
     const size = this.gridSize;
     const center = (size - 1) / 2;
+    const openSet = getWalkableOpenSet(size, this.placedGrid, this.objectMask);
     let best = null;
 
     for (let i = 0; i < this.targetGrid.length; i++) {
       if (!this.objectMask[i] || this.placedGrid[i] || this.targetGrid[i] !== hex) continue;
-      const path = findPathToCell(size, this.placedGrid, i, this.objectMask);
+      const path = findPathToCell(size, this.placedGrid, i, this.objectMask, {
+        allowPocketFallback
+      });
       if (!path || path.length === 0) continue;
 
       const x = i % size;
       const y = Math.floor(i / size);
       const edgeDist = Math.min(x, y, size - 1 - x, size - 1 - y);
       const radialDist = Math.hypot(x - center, y - center);
+      const exposedBonus =
+        (x > 0 && openSet[i - 1]) ||
+        (x < size - 1 && openSet[i + 1]) ||
+        (y > 0 && openSet[i - size]) ||
+        (y < size - 1 && openSet[i + size])
+          ? 0
+          : 1;
 
       if (
         !best ||
-        edgeDist < best.edgeDist ||
-        (edgeDist === best.edgeDist && radialDist > best.radialDist) ||
-        (edgeDist === best.edgeDist && radialDist === best.radialDist && path.length < best.pathLength)
+        exposedBonus < best.exposedBonus ||
+        (exposedBonus === best.exposedBonus && edgeDist < best.edgeDist) ||
+        (exposedBonus === best.exposedBonus &&
+          edgeDist === best.edgeDist &&
+          radialDist > best.radialDist)
       ) {
-        best = { targetIdx: i, pathLength: path.length, edgeDist, radialDist };
+        best = { targetIdx: i, exposedBonus, edgeDist, radialDist };
       }
     }
 
@@ -284,7 +305,13 @@ export class MosaicEngine {
   }
 
   hasAnyReachableCell(hex) {
-    return this.findNextReachableTargetForColor(hex) >= 0;
+    return this.findNextReachableTargetForColor(hex, false) >= 0;
+  }
+
+  hasAnyPocketFallbackCell() {
+    const anyOpen = this.palette.some((hex) => this.hasAnyReachableCell(hex));
+    if (anyOpen) return false;
+    return this.palette.some((hex) => this.countRemaining(hex) > 0);
   }
 
   pickReplacementColor(excludeSet) {
@@ -309,8 +336,10 @@ export class MosaicEngine {
     const nextHex = this.pickReplacementColor(activeSet);
     if (nextHex) {
       this.colorOptions[slotIndex] = nextHex;
+      this.refreshUpcomingPreview();
       return true;
     }
+    this.refreshUpcomingPreview();
     return false;
   }
 
@@ -337,6 +366,7 @@ export class MosaicEngine {
       this.currentColorIdx = Math.max(0, this.colorOptions.indexOf(this.selectedColor));
     }
 
+    this.refreshUpcomingPreview();
     return changed;
   }
 
@@ -360,6 +390,7 @@ export class MosaicEngine {
     this.lockedColors = new Set();
     this.currentColorIdx = 0;
     this.selectedColor = this.colorOptions[0] || null;
+    this.refreshUpcomingPreview();
     this.onUpdate?.({ type: "queue" });
   }
 
@@ -436,11 +467,10 @@ export class MosaicEngine {
       return;
     }
 
-    // Jika sedang menyapu warna lain dari tray, pindah tugas ke warna yang baru diklik
     this.activeColor = hex;
     this.activeSource = "tray";
 
-    if (!this.hasAnyReachableCell(hex)) {
+    if (!this.hasAnyReachableCell(hex) && !this.hasAnyPocketFallbackCell()) {
       this.handleStuckColor(hex, optIdx);
       return;
     }
@@ -494,26 +524,6 @@ export class MosaicEngine {
     }
   }
 
-  buildWalkPoints(targetIdx) {
-    const rawPath = findPathToCell(this.gridSize, this.placedGrid, targetIdx, this.objectMask);
-    const size = this.gridSize;
-    const tx = targetIdx % size;
-    const ty = Math.floor(targetIdx / size);
-
-    const edges = [
-      { idx: ty * size, d: tx },
-      { idx: ty * size + (size - 1), d: size - 1 - tx },
-      { idx: tx, d: ty },
-      { idx: (size - 1) * size + tx, d: size - 1 - ty }
-    ];
-    edges.sort((a, b) => a.d - b.d);
-    const startIdx = edges[0].idx;
-
-    if (rawPath && rawPath.length > 1) return rawPath;
-    if (startIdx === targetIdx) return [targetIdx];
-    return [startIdx, targetIdx];
-  }
-
   continueSweep() {
     if (this.completed || this.gameOver || this.timeExpired || this.isPaused) return;
 
@@ -523,7 +533,9 @@ export class MosaicEngine {
       return;
     }
 
-    const targetIdx = this.findNextReachableTargetForColor(hex);
+    const allowFallback = this.hasAnyPocketFallbackCell();
+    const targetIdx = this.findNextReachableTargetForColor(hex, allowFallback);
+
     if (targetIdx < 0) {
       const optIdx = this.activeSource === "tray" ? this.colorOptions.indexOf(hex) : -1;
       if (this.activeSource === "dock") {
@@ -539,8 +551,11 @@ export class MosaicEngine {
       return;
     }
 
-    const path = this.buildWalkPoints(targetIdx);
-    this.startWalkToCell(hex, path, targetIdx, () => {
+    const path = findPathToCell(this.gridSize, this.placedGrid, targetIdx, this.objectMask, {
+      allowPocketFallback: allowFallback
+    });
+
+    this.startWalkToCell(hex, path || [targetIdx], targetIdx, () => {
       this.continueSweep();
     });
   }
@@ -699,17 +714,37 @@ export class MosaicEngine {
     const rad = size >= 40 ? 0.8 : size >= 32 ? 1.2 : 2.2;
     this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
 
+    // Gambar objek tajam (tanpa blur) di lapisan dasar sebagai panduan strategi
+    if (this.sourceImg) {
+      const minSide = Math.min(this.sourceImg.width, this.sourceImg.height);
+      const sx = (this.sourceImg.width - minSide) / 2;
+      const sy = (this.sourceImg.height - minSide) / 2;
+      this.ctx.save();
+      this.ctx.globalAlpha = this.completed ? 1 : 0.34;
+      this.ctx.drawImage(
+        this.sourceImg,
+        sx,
+        sy,
+        minSide,
+        minSide,
+        0,
+        0,
+        this.canvas.width,
+        this.canvas.height
+      );
+      this.ctx.restore();
+    }
+
     let done = 0;
     for (let i = 0; i < size * size; i++) {
       if (!this.objectMask[i]) {
         done++;
         continue;
       }
-
-      const x = (i % size) * cell;
-      const y = Math.floor(i / size) * cell;
       if (this.placedGrid[i]) {
         done++;
+        const x = (i % size) * cell;
+        const y = Math.floor(i / size) * cell;
         this.drawRoundedPiece(
           x + pad,
           y + pad,
@@ -718,10 +753,6 @@ export class MosaicEngine {
           this.targetGrid[i],
           "rgba(255,255,255,0.18)"
         );
-      } else {
-        const isCurrent = this.targetGrid[i] === this.selectedColor;
-        const border = isCurrent ? "rgba(125,211,252,0.75)" : "rgba(255,255,255,0.18)";
-        this.drawRoundedPiece(x + pad, y + pad, cell - pad * 2, rad, null, border);
       }
     }
 
@@ -737,13 +768,6 @@ export class MosaicEngine {
     }
 
     const pct = Math.round((done / (size * size)) * 100);
-    if (this.completed && this.sourceImg) {
-      const minSide = Math.min(this.sourceImg.width, this.sourceImg.height);
-      const sx = (this.sourceImg.width - minSide) / 2;
-      const sy = (this.sourceImg.height - minSide) / 2;
-      this.ctx.drawImage(this.sourceImg, sx, sy, minSide, minSide, 0, 0, this.canvas.width, this.canvas.height);
-    }
-
     this.onUpdate?.({
       type: "progress",
       pct,
@@ -754,6 +778,7 @@ export class MosaicEngine {
       score: this.score,
       remainingSec: this.remainingSec,
       timerActive: this.timerActive,
+      upcoming: this.upcomingColors,
       mode: this.mode,
       isPaused: this.isPaused
     });
