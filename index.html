@@ -59,21 +59,34 @@
       levelSelect.appendChild(opt);
     });
 
-    const engine = new MosaicEngine(board, (ev) => {
+const engine = new MosaicEngine(board, (ev) => {
       if (ev.type === "queue") {
         colorTray.innerHTML = "";
         engine.activeQueue.forEach((hex) => {
           const btn = document.createElement("button");
+          const left = engine.countRemaining(hex);
           btn.className = "swatch" + (hex === engine.selectedColor ? " active" : "");
           btn.style.background = hex;
+          btn.textContent = left;
+          btn.style.color = "#fff";
+          btn.style.fontWeight = "700";
+          btn.style.textShadow = "0 1px 3px rgba(0,0,0,0.85)";
           btn.onclick = () => engine.selectColor(hex);
           colorTray.appendChild(btn);
         });
       }
       if (ev.type === "progress") {
-        document.getElementById("progressLabel").textContent = `${ev.pct}%`;
-        if (ev.completed) {
-          setTimeout(() => alert(`Selesai! ${username} merapikan ${LEVELS[levelIdx].name}.`), 80);
+        document.getElementById("progressLabel").textContent =
+          `${ev.pct}% • ❤️${ev.lives} • ${ev.score} pts`;
+        if (ev.gameOver) {
+          setTimeout(() => {
+            alert(`Kena SP LO! Nyawa habis di ${LEVELS[levelIdx].name}. Coba lagi deh!`);
+            loadLevel(levelIdx);
+          }, 80);
+        } else if (ev.completed) {
+          setTimeout(() => {
+            alert(`Mantap brosis ${username}! ${LEVELS[levelIdx].name} beres. Skor: ${ev.score}`);
+          }, 80);
         }
       }
     });
