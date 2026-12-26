@@ -54,6 +54,9 @@ export class MosaicEngine {
     this.gameOverReason = "";
     this.stepCounter = 0;
   }
+  isCellReachableFromOutside(idx) {
+  return isCellExposedFromOutside(this.gridSize, this.placedGrid, idx);
+}
 
   stopWalk() {
     if (this.walkTimer) {
@@ -161,19 +164,38 @@ export class MosaicEngine {
     this.onUpdate?.({ type: "status" });
   }
 
-  buildNextColorBatch() {
-    const remaining = this.palette.filter((hex) => this.countRemaining(hex) > 0);
-    const shuffled = [...remaining].sort(() => Math.random() - 0.5);
-    this.colorOptions = shuffled.slice(0, 10);
+buildNextColorBatch() {
+  const remaining = this.palette.filter((hex) => this.countRemaining(hex) > 0);
+  const cap = Math.max(1, this.slotCapacity || 3);
 
-    const lockCount = this.colorOptions.length >= 3
-      ? Math.max(1, Math.floor(this.colorOptions.length * 0.35))
-      : 0;
-    this.lockedColors = new Set(this.colorOptions.slice(-lockCount));
-    this.currentColorIdx = 0;
-    this.selectedColor = this.colorOptions[0] || null;
-    this.onUpdate?.({ type: "queue" });
+  // Pisahkan warna yang punya sel terbuka dari luar vs yang masih tertutup
+  const exposedColors = remaining.filter((hex) =>
+    this.targetGrid.some((c, i) => !this.placedGrid[i] && c === hex && this.isCellReachableFromOutside?.(i))
+  );
+
+  // Urutkan warna terbuka berdasarkan jumlah piksel terbanyak (biar warna mencolok kayak kuning/biru/merah ikut masuk)
+  exposedColors.sort((a, b) => this.countRemaining(b) - this.countRemaining(a));
+
+  const picked = [];
+  // Wajib masukkan minimal 1 (atau max 2) warna yang pasti bisa langsung jalan di awal
+  for (const hex of exposedColors.slice(0, Math.min(2, cap))) {
+    if (!picked.includes(hex)) picked.push(hex);
   }
+
+  // Sisa slot diisi dari kandidat acak/terbuka agar jumlah opsi == jumlah dock
+  const pool = [...remaining].sort(() => Math.random() - 0.5);
+  for (const hex of pool) {
+    if (picked.length >= cap) break;
+    if (!picked.includes(hex)) picked.push(hex);
+  }
+
+  this.colorOptions = picked.slice(0, cap);
+  // Di awal level tidak ada gembok di batch dock agar user bisa langsung eksekusi
+  this.lockedColors = new Set();
+  this.currentColorIdx = 0;
+  this.selectedColor = this.colorOptions[0] || null;
+  this.onUpdate?.({ type: "queue" });
+}
 
   isColorLocked(hex) {
     return this.lockedColors.has(hex);
