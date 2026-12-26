@@ -26,6 +26,41 @@ export class MosaicEngine {
     this.ghostAlpha = 0;
     this.isPointerDown = false;
     this.lastPaintedIdx = -1;
+    this.bgColor = null;
+  }
+
+  detectBackgroundColor(target, size) {
+    const counts = new Map();
+    const bump = (hex, weight = 1) => counts.set(hex, (counts.get(hex) || 0) + weight);
+
+    // Sample tepi luar (sangat sering berupa background foto/ilustrasi)
+    for (let i = 0; i < size; i++) {
+      bump(target[i], 3); // atas
+      bump(target[(size - 1) * size + i], 3); // bawah
+      bump(target[i * size], 3); // kiri
+      bump(target[i * size + (size - 1)], 3); // kanan
+    }
+
+    // Bandingkan dengan warna paling dominan di seluruh grid
+    const totalCounts = new Map();
+    for (const hex of target) {
+      totalCounts.set(hex, (totalCounts.get(hex) || 0) + 1);
+    }
+
+    let bestHex = null;
+    let bestScore = -1;
+    for (const [hex, edgeWeight] of counts.entries()) {
+      const total = totalCounts.get(hex) || 0;
+      const ratio = total / (size * size);
+      if (ratio >= 0.16) {
+        const score = edgeWeight + total * 0.5;
+        if (score > bestScore) {
+          bestScore = score;
+          bestHex = hex;
+        }
+      }
+    }
+    return bestHex;
   }
 
   loadFromImage(img, gridSize) {
@@ -59,7 +94,18 @@ export class MosaicEngine {
     this.gridSize = gridSize;
     this.targetGrid = target;
     this.placedGrid = Array(gridSize * gridSize).fill(false);
-    this.palette = [...paletteSet];
+
+    // Auto-fill background supaya pemain fokus merakit objeknya saja
+    this.bgColor = this.detectBackgroundColor(target, gridSize);
+    if (this.bgColor) {
+      for (let i = 0; i < target.length; i++) {
+        if (target[i] === this.bgColor) this.placedGrid[i] = true;
+      }
+    }
+
+    this.palette = [...paletteSet].filter((hex) => hex !== this.bgColor);
+    if (this.palette.length === 0) this.palette = [...paletteSet];
+
     this.completed = false;
     this.gameOver = false;
     this.wrongFlash = null;
@@ -184,7 +230,10 @@ export class MosaicEngine {
       const y = Math.floor(i / size) * cell;
       if (this.placedGrid[i]) {
         done++;
-        this.drawRoundedPiece(x + pad, y + pad, cell - pad * 2, rad, this.targetGrid[i], "rgba(255,255,255,0.1)");
+        const isBg = this.targetGrid[i] === this.bgColor;
+        const fill = isBg ? "rgba(255,255,255,0.03)" : this.targetGrid[i];
+        const stroke = isBg ? "rgba(255,255,255,0.04)" : "rgba(255,255,255,0.1)";
+        this.drawRoundedPiece(x + pad, y + pad, cell - pad * 2, rad, fill, stroke);
       } else {
         const isHint = this.targetGrid[i] === this.selectedColor;
         const bg = this.ghostAlpha > 0
