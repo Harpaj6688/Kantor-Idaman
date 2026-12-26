@@ -160,7 +160,6 @@ export function drawCourierSprite(ctx, x, y, hex, cellSize, stepPhase = 0) {
   ctx.fillRect(-4, -12, 8, 2.5);
   ctx.restore();
 
-
   // Susun rencana pengiriman maksimal `quota` (misal 10) kotak yang valid & terbuka dari luar
 export function planColorDeliveryBatch(gridSize, targetGrid, placedGrid, hex, quota = 10) {
   const simPlaced = placedGrid.slice();
