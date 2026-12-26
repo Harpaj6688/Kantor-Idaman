@@ -1,5 +1,6 @@
 import {
   getBufferCapacityByTier,
+  isCellExposedFromOutside,
   findPathToCell,
   isBufferDeadlocked,
   drawCourierSprite
@@ -54,9 +55,10 @@ export class MosaicEngine {
     this.gameOverReason = "";
     this.stepCounter = 0;
   }
+
   isCellReachableFromOutside(idx) {
-  return isCellExposedFromOutside(this.gridSize, this.placedGrid, idx);
-}
+    return isCellExposedFromOutside(this.gridSize, this.placedGrid, idx);
+  }
 
   stopWalk() {
     if (this.walkTimer) {
@@ -134,11 +136,8 @@ export class MosaicEngine {
 
     const data = tctx.getImageData(0, 0, gridSize, gridSize).data;
     const target = [];
-    const paletteSet = new Set();
     for (let i = 0; i < gridSize * gridSize; i++) {
-      const hex = quantizeHex(data[i * 4], data[i * 4 + 1], data[i * 4 + 2]);
-      target.push(hex);
-      paletteSet.add(hex);
+      target.push(quantizeHex(data[i * 4], data[i * 4 + 1], data[i * 4 + 2]));
     }
 
     this.targetGrid = target;
@@ -164,38 +163,45 @@ export class MosaicEngine {
     this.onUpdate?.({ type: "status" });
   }
 
-buildNextColorBatch() {
-  const remaining = this.palette.filter((hex) => this.countRemaining(hex) > 0);
-  const cap = Math.max(1, this.slotCapacity || 3);
+  buildNextColorBatch() {
+    const remaining = this.palette.filter((hex) => this.countRemaining(hex) > 0);
+    const cap = Math.max(1, this.slotCapacity || 3);
 
-  // Pisahkan warna yang punya sel terbuka dari luar vs yang masih tertutup
-  const exposedColors = remaining.filter((hex) =>
-    this.targetGrid.some((c, i) => !this.placedGrid[i] && c === hex && this.isCellReachableFromOutside?.(i))
-  );
+    // Cari warna yang punya minimal 1 sel terbuka dari luar (BFS playable)
+    const exposedColors = remaining.filter((hex) =>
+      this.targetGrid.some(
+        (c, i) => !this.placedGrid[i] && c === hex && this.isCellReachableFromOutside(i)
+      )
+    );
 
-  // Urutkan warna terbuka berdasarkan jumlah piksel terbanyak (biar warna mencolok kayak kuning/biru/merah ikut masuk)
-  exposedColors.sort((a, b) => this.countRemaining(b) - this.countRemaining(a));
+    // Urutkan dari warna terbuka dengan piksel terbanyak agar mudah langsung main
+    exposedColors.sort((a, b) => this.countRemaining(b) - this.countRemaining(a));
 
-  const picked = [];
-  // Wajib masukkan minimal 1 (atau max 2) warna yang pasti bisa langsung jalan di awal
-  for (const hex of exposedColors.slice(0, Math.min(2, cap))) {
-    if (!picked.includes(hex)) picked.push(hex);
+    const picked = [];
+    // Masukkan semua warna terbuka yang tersedia dulu sampai batas `cap`
+    for (const hex of exposedColors) {
+      if (picked.length >= cap) break;
+      if (!picked.includes(hex)) picked.push(hex);
+    }
+
+    // Jika warna terbuka < cap, lengkapi sisanya dari warna remaining lainnya
+    if (picked.length < cap) {
+      const rest = remaining
+        .filter((h) => !picked.includes(h))
+        .sort(() => Math.random() - 0.5);
+      for (const hex of rest) {
+        if (picked.length >= cap) break;
+        picked.push(hex);
+      }
+    }
+
+    this.colorOptions = picked.slice(0, cap);
+    // Tidak ada gembok di batch dock agar semua opsi bisa langsung dieksekusi
+    this.lockedColors = new Set();
+    this.currentColorIdx = 0;
+    this.selectedColor = this.colorOptions[0] || null;
+    this.onUpdate?.({ type: "queue" });
   }
-
-  // Sisa slot diisi dari kandidat acak/terbuka agar jumlah opsi == jumlah dock
-  const pool = [...remaining].sort(() => Math.random() - 0.5);
-  for (const hex of pool) {
-    if (picked.length >= cap) break;
-    if (!picked.includes(hex)) picked.push(hex);
-  }
-
-  this.colorOptions = picked.slice(0, cap);
-  // Di awal level tidak ada gembok di batch dock agar user bisa langsung eksekusi
-  this.lockedColors = new Set();
-  this.currentColorIdx = 0;
-  this.selectedColor = this.colorOptions[0] || null;
-  this.onUpdate?.({ type: "queue" });
-}
 
   isColorLocked(hex) {
     return this.lockedColors.has(hex);
@@ -300,7 +306,6 @@ buildNextColorBatch() {
     if (this.completed || this.gameOver || this.timeExpired || this.isPaused) return;
     if (!this.slots.length) return;
 
-    // Cari slot pertama yang punya sel dengan jalur masuk BFS
     let chosenSlotIdx = -1;
     let chosenPath = null;
 
@@ -320,7 +325,15 @@ buildNextColorBatch() {
     }
 
     if (!chosenPath) {
-      if (isBufferDeadlocked(this.gridSize, this.targetGrid, this.placedGrid, this.slots, this.slotCapacity)) {
+      if (
+        isBufferDeadlocked(
+          this.gridSize,
+          this.targetGrid,
+          this.placedGrid,
+          this.slots,
+          this.slotCapacity
+        )
+      ) {
         this.gameOver = true;
         this.gameOverReason = "Slot penuh & kurir tidak punya celah masuk!";
         this.stopWalk();
@@ -372,19 +385,12 @@ buildNextColorBatch() {
         stepPhase: this.walkStep % 2 === 0 ? 1 : -1
       };
 
-      // Sampai di sel target (elemen terakhir path)
       if (this.walkStep === this.walkPath.length - 1) {
         if (!this.placedGrid[idx] && this.targetGrid[idx] === hex) {
           this.placedGrid[idx] = true;
           this.score += this.mode === "fast2x" ? 20 : 10;
           this.stepCounter += 1;
           this.sfx.tick(this.stepCounter);
-
-          // Buka 1 warna terkunci tiap beberapa langkah
-          if (this.stepCounter % 6 === 0 && this.lockedColors.size > 0) {
-            const firstLocked = this.lockedColors.values().next().value;
-            this.lockedColors.delete(firstLocked);
-          }
         }
 
         if (this.placedGrid.every(Boolean)) {
@@ -446,7 +452,6 @@ buildNextColorBatch() {
       }
     }
 
-    // Selalu gambar kurir di atas grid supaya tidak tertimpa clearRect
     if (this.courierPos && !this.completed) {
       drawCourierSprite(
         this.ctx,
