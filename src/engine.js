@@ -6,13 +6,6 @@ import {
 } from "./courier.js";
 import { OfficeSound } from "./sound.js";
 
-function quantizeHex(r, g, b) {
-  const step = 32;
-  const q = (v) => Math.min(255, Math.round(v / step) * step);
-  const hex = (n) => n.toString(16).padStart(2, "0");
-  return `#${hex(q(r))}${hex(q(g))}${hex(q(b))}`;
-}
-
 function hexToRgb(hex) {
   const clean = (hex || "#000000").replace("#", "");
   return {
@@ -22,10 +15,49 @@ function hexToRgb(hex) {
   };
 }
 
+function rgbToHex(r, g, b) {
+  const clamp = (v) => Math.max(0, Math.min(255, Math.round(v)));
+  const h = (n) => clamp(n).toString(16).padStart(2, "0");
+  return `#${h(r)}${h(g)}${h(b)}`;
+}
+
 function colorDist(a, b) {
   const ra = hexToRgb(a);
   const rb = hexToRgb(b);
   return Math.hypot(ra.r - rb.r, ra.g - rb.g, ra.b - rb.b);
+}
+
+function isShadowOrMuddy(hex) {
+  const { r, g, b } = hexToRgb(hex);
+  const maxC = Math.max(r, g, b);
+  const minC = Math.min(r, g, b);
+  const sat = maxC === 0 ? 0 : (maxC - minC) / maxC;
+  // Buang abu-abu gelap/bayangan kusam
+  return maxC < 95 && sat < 0.45;
+}
+
+function snapToCoreHex(r, g, b) {
+  const cores = [
+    "#e11d48", // merah
+    "#f97316", // oranye
+    "#eab308", // kuning
+    "#22c55e", // hijau
+    "#06b6d4", // cyan
+    "#3b82f6", // biru
+    "#cbd5e1", // silver/putih
+    "#334155"  // gelap tegas
+  ];
+  const candidate = rgbToHex(r, g, b);
+  let best = cores[0];
+  let bestD = Infinity;
+  for (const c of cores) {
+    const d = colorDist(candidate, c);
+    if (d < bestD) {
+      bestD = d;
+      best = c;
+    }
+  }
+  return best;
 }
 
 export class MosaicEngine {
@@ -164,14 +196,13 @@ export class MosaicEngine {
     }
     this.bgColor = bgHex;
 
-    // Flood-fill dari tepi luar: sel yang mirip background di area luar dianggap BUKAN objek
     const visited = new Uint8Array(total);
     const isBgLike = new Uint8Array(total);
     const queue = [];
 
     const tryPush = (idx) => {
       if (visited[idx]) return;
-      if (colorDist(target[idx], bgHex) <= 56) {
+      if (colorDist(target[idx], bgHex) <= 58) {
         visited[idx] = 1;
         isBgLike[idx] = 1;
         queue.push(idx);
@@ -231,47 +262,58 @@ export class MosaicEngine {
     tctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, gridSize, gridSize);
 
     const data = tctx.getImageData(0, 0, gridSize, gridSize).data;
-    const target = [];
+    const rawTarget = [];
     for (let i = 0; i < gridSize * gridSize; i++) {
-      target.push(quantizeHex(data[i * 4], data[i * 4 + 1], data[i * 4 + 2]));
+      rawTarget.push(rgbToHex(data[i * 4], data[i * 4 + 1], data[i * 4 + 2]));
     }
 
-    this.targetGrid = target;
-    this.objectMask = this.buildObjectMask(target, gridSize);
+    this.objectMask = this.buildObjectMask(rawTarget, gridSize);
+    this.targetGrid = rawTarget.map((hex, i) =>
+      this.objectMask[i] ? snapToCoreHex(...Object.values(hexToRgb(hex))) : hex
+    );
     this.placedGrid = Array(gridSize * gridSize).fill(false);
 
-    // Non-objek langsung ditandai selesai/diabaikan agar tidak pernah disentuh kurir
-    for (let i = 0; i < target.length; i++) {
+    for (let i = 0; i < this.targetGrid.length; i++) {
       if (!this.objectMask[i]) this.placedGrid[i] = true;
     }
 
     const freq = new Map();
-    for (let i = 0; i < target.length; i++) {
+    for (let i = 0; i < this.targetGrid.length; i++) {
       if (!this.objectMask[i]) continue;
-      const hex = target[i];
+      const hex = this.targetGrid[i];
       freq.set(hex, (freq.get(hex) || 0) + 1);
     }
-    this.palette = [...freq.entries()].sort((a, b) => b[1] - a[1]).map(([hex]) => hex);
+
+    // Prioritaskan warna inti yang jelas (bukan bayangan kusam)
+    this.palette = [...freq.entries()]
+      .sort((a, b) => {
+        const aMud = isShadowOrMuddy(a[0]) ? 1 : 0;
+        const bMud = isShadowOrMuddy(b[0]) ? 1 : 0;
+        if (aMud !== bMud) return aMud - bMud;
+        return b[1] - a[1];
+      })
+      .map(([hex]) => hex);
 
     this.buildNextColorBatch();
     this.draw();
     this.onUpdate?.({ type: "status" });
   }
 
+  hasAnyReachableCell(hex) {
+    for (let i = 0; i < this.targetGrid.length; i++) {
+      if (!this.objectMask[i] || this.placedGrid[i] || this.targetGrid[i] !== hex) continue;
+      const path = findPathToCell(this.gridSize, this.placedGrid, i);
+      if (path && path.length > 0) return true;
+    }
+    return false;
+  }
+
   pickReplacementColor(excludeSet) {
     const remaining = this.palette.filter((hex) => this.countRemaining(hex) > 0);
     if (!remaining.length) return null;
 
-    const openSet = this.getOutsideOpenSet();
-    const exposed = remaining.filter(
-      (hex) =>
-        !excludeSet.has(hex) &&
-        this.targetGrid.some(
-          (c, i) => this.objectMask[i] && !this.placedGrid[i] && c === hex && this.isCellReachableFromOutside(i, openSet)
-        )
-    );
-    exposed.sort((a, b) => this.countRemaining(b) - this.countRemaining(a));
-    if (exposed.length) return exposed[0];
+    const playable = remaining.filter((hex) => !excludeSet.has(hex) && this.hasAnyReachableCell(hex));
+    if (playable.length) return playable[0];
 
     const unused = remaining.filter((hex) => !excludeSet.has(hex));
     if (unused.length) return unused[0];
@@ -311,27 +353,18 @@ export class MosaicEngine {
   buildNextColorBatch() {
     const cap = Math.max(1, this.slotCapacity || 3);
     const remaining = this.palette.filter((hex) => this.countRemaining(hex) > 0);
-    const openSet = this.getOutsideOpenSet();
 
-    const exposedColors = remaining.filter((hex) =>
-      this.targetGrid.some(
-        (c, i) => this.objectMask[i] && !this.placedGrid[i] && c === hex && this.isCellReachableFromOutside(i, openSet)
-      )
-    );
-    exposedColors.sort((a, b) => this.countRemaining(b) - this.countRemaining(a));
-
+    const playable = remaining.filter((hex) => this.hasAnyReachableCell(hex));
     const picked = [];
-    for (const hex of exposedColors) {
+
+    for (const hex of playable) {
       if (picked.length >= cap) break;
       if (!picked.includes(hex)) picked.push(hex);
     }
 
-    if (picked.length < cap) {
-      const rest = remaining.filter((h) => !picked.includes(h));
-      for (const hex of rest) {
-        if (picked.length >= cap) break;
-        picked.push(hex);
-      }
+    for (const hex of remaining) {
+      if (picked.length >= cap) break;
+      if (!picked.includes(hex)) picked.push(hex);
     }
 
     this.colorOptions = picked.slice(0, cap);
@@ -615,7 +648,6 @@ export class MosaicEngine {
 
     let done = 0;
     for (let i = 0; i < size * size; i++) {
-      // Murni objek saja: sel non-objek tidak digambar kotak/border
       if (!this.objectMask[i]) {
         done++;
         continue;
@@ -631,13 +663,13 @@ export class MosaicEngine {
           cell - pad * 2,
           rad,
           this.targetGrid[i],
-          "rgba(255,255,255,0.14)"
+          "rgba(255,255,255,0.18)"
         );
       } else {
+        // Clear tanpa kotak bayangan gelap menumpuk
         const isCurrent = this.targetGrid[i] === this.selectedColor;
-        const bg = isCurrent ? "rgba(78,168,222,0.22)" : "rgba(22,26,32,0.58)";
-        const border = isCurrent ? "#7dd3fc" : "rgba(255,255,255,0.22)";
-        this.drawRoundedPiece(x + pad, y + pad, cell - pad * 2, rad, bg, border);
+        const border = isCurrent ? "rgba(125,211,252,0.75)" : "rgba(255,255,255,0.18)";
+        this.drawRoundedPiece(x + pad, y + pad, cell - pad * 2, rad, null, border);
       }
     }
 
