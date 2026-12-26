@@ -28,3 +28,13 @@ canvas { width: 100%; aspect-ratio: 1 / 1; background: #0c0e11; border-radius: 1
 .swatch { width: 42px; height: 42px; border-radius: 9px; border: 2px solid transparent; font-size: 12px; display: inline-flex; align-items: center; justify-content: center; }
 .swatch.active { border-color: #ffffff; transform: scale(1.05); }
 .hidden { display: none; }
+.board-wrap { position: relative; width: 100%; aspect-ratio: 1 / 1; border-radius: 12px; overflow: hidden; }
+.blueprint-bg {
+  position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover;
+  filter: blur(4px) saturate(1.35) contrast(1.08);
+  opacity: 0.28; pointer-events: none;
+}
+.board-wrap canvas { position: relative; z-index: 1; background: transparent; }
+.modal-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,0.65); display: flex; align-items: center; justify-content: center; padding: 16px; z-index: 50; }
+.modal-backdrop.hidden { display: none; }
+.modal-card { width: 100%; max-width: 360px; background: #1b1f24; border: 1px solid #2a3038; border-radius: 14px; padding: 16px; display: flex; flex-direction: column; gap: 10px; }
