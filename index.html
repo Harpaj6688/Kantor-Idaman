@@ -10,7 +10,7 @@
   <div class="wrap">
     <div class="card" id="entryScreen">
       <h1>Kantor Idaman</h1>
-      <p>Klik warna di tray untuk masuk ke slot dock, lalu kurir akan berjalan lewat celah BFS.</p>
+      <p>Klik warna di tray untuk mengirim kurir kantoran merakit objek.</p>
       <div class="row">
         <input id="usernameInput" placeholder="Masukkan username..." maxlength="20" />
         <button id="startBtn">Mulai</button>
@@ -120,7 +120,6 @@
       const slots = engine.slots || [];
       slotDock.style.setProperty("--slot-count", cap);
       slotDock.innerHTML = "";
-
       for (let i = 0; i < cap; i++) {
         const box = document.createElement("div");
         const hex = slots[i];
@@ -159,13 +158,21 @@
       });
     }
 
+    function updateHud(pct = 0) {
+      const rem = engine.remainingSec ?? 180;
+      const active = engine.timerActive ?? false;
+      const score = engine.score ?? 0;
+      const timerText = active ? `⏱ ${formatMMSS(rem)}` : `⏸ ${formatMMSS(rem)}`;
+      progressLabel.textContent = `${pct}% • ${timerText} • ${score} pts • 💳 ${progression.state.credits}`;
+    }
+
     function showWinModal() {
       if (modalShownForRun) return;
       modalShownForRun = true;
       progression.onWinLevel(1);
-      updateHud();
+      updateHud(100);
 
-      modalTitle.textContent = "Level Selesai! 🎉";
+      modalTitle.textContent = "Level Selesai!";
       modalDesc.textContent = `Kamu menang dan mendapat +1 credit (Total: ${progression.state.credits}).`;
       modalActions.innerHTML = "";
 
@@ -188,7 +195,7 @@
       const updateLoseView = () => {
         const remMs = progression.getSp1RemainingMs();
         const isSp1 = remMs > 0;
-        modalTitle.textContent = isSp1 ? "SP1 / Lembur Aktif ⚠️" : "Gagal / Game Over";
+        modalTitle.textContent = isSp1 ? "SP1 / Lembur Aktif" : "Gagal / Game Over";
         modalDesc.textContent = isSp1
           ? `3x kalah beruntun! Cooldown lembur tersisa ${formatMMSS(Math.ceil(remMs / 1000))}.`
           : `${reasonText} • Credit: ${progression.state.credits}`;
@@ -239,14 +246,6 @@
       }
     }
 
-    function updateHud(pct = 0) {
-      const rem = engine.remainingSec ?? 180;
-      const active = engine.timerActive ?? false;
-      const score = engine.score ?? 0;
-      const timerText = active ? `⏱ ${formatMMSS(rem)}` : `⏸ ${formatMMSS(rem)}`;
-      progressLabel.textContent = `${pct}% • ${timerText} • ${score} pts • 💳 ${progression.state.credits}`;
-    }
-
     const engine = new MosaicEngine(board, (ev) => {
       normalModeBtn.classList.toggle("active-mode", engine.mode === "normal");
       fast2xBtn.classList.toggle("active-mode", engine.mode === "fast2x");
@@ -288,17 +287,9 @@
         }
       }
 
-      if (ev.type === "win") {
-        showWinModal();
-      }
-
-      if (ev.type === "gameover") {
-        showLoseModal(ev.reason || "Slot penuh & kurir tidak punya celah masuk!");
-      }
-
-      if (ev.type === "timeout") {
-        showLoseModal("Waktu 03:00 habis.");
-      }
+      if (ev.type === "win") showWinModal();
+      if (ev.type === "gameover") showLoseModal(ev.reason || "Slot penuh & kurir tidak punya celah masuk!");
+      if (ev.type === "timeout") showLoseModal("Waktu 03:00 habis.");
     });
 
     function loadLevel(idx) {
