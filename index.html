@@ -10,7 +10,7 @@
   <div class="wrap">
     <div class="card" id="entryScreen">
       <h1>Kantor Idaman</h1>
-      <p>Rakit kepingan kantor dari antrean warna otomatis.</p>
+      <p>Klik warna di tray untuk mengirim kurir kantoran merakit objek.</p>
       <div class="row">
         <input id="usernameInput" placeholder="Masukkan username..." maxlength="20" />
         <button id="startBtn">Mulai</button>
@@ -29,7 +29,7 @@
       </div>
 
       <div class="row-modes">
-        <button class="secondary" id="normalModeBtn">Normal (Pelan)</button>
+        <button class="secondary active-mode" id="normalModeBtn">Normal (Pelan)</button>
         <button id="fast2xBtn">2x Fast (03:00)</button>
       </div>
 
@@ -57,8 +57,15 @@
     const colorTray = document.getElementById("colorTray");
     const statusMsg = document.getElementById("statusMsg");
     const board = document.getElementById("board");
+    const progressLabel = document.getElementById("progressLabel");
+    const playerLabel = document.getElementById("playerLabel");
+    const normalModeBtn = document.getElementById("normalModeBtn");
+    const fast2xBtn = document.getElementById("fast2xBtn");
     const pauseBtn = document.getElementById("pauseBtn");
+    const ghostBtn = document.getElementById("ghostBtn");
     const muteBtn = document.getElementById("muteBtn");
+    const resetBtn = document.getElementById("resetBtn");
+    const nextBtn = document.getElementById("nextBtn");
 
     let username = localStorage.getItem("ki_user") || "harpaj";
     let levelIdx = Number(localStorage.getItem("ki_level") || 0);
@@ -78,6 +85,10 @@
     }
 
     const engine = new MosaicEngine(board, (ev) => {
+      normalModeBtn.classList.toggle("active-mode", engine.mode === "normal");
+      fast2xBtn.classList.toggle("active-mode", engine.mode === "fast2x");
+      pauseBtn.textContent = engine.isPaused ? "Resume" : "Pause";
+
       if (ev.type === "queue") {
         colorTray.innerHTML = "";
         engine.colorOptions.forEach((hex, idx) => {
@@ -90,8 +101,10 @@
           btn.style.opacity = isDone ? "0.35" : "1";
           btn.textContent = isDone ? "✓" : left;
           btn.style.color = "#fff";
+          btn.style.fontWeight = "700";
           btn.style.textShadow = "0 1px 3px rgba(0,0,0,0.85)";
-          btn.disabled = true;
+          btn.disabled = engine.isDelivering || isDone || engine.isPaused || engine.completed || engine.timeExpired;
+          btn.onclick = () => engine.deliverColor(hex);
           colorTray.appendChild(btn);
         });
       }
@@ -103,8 +116,23 @@
         const score = ev.score ?? engine.score ?? 0;
         const timerText = active ? `⏱ ${formatMMSS(rem)}` : `⏸ ${formatMMSS(rem)}`;
 
-        document.getElementById("progressLabel").textContent = `${pct}% • ${timerText} • ${score} pts`;
-        pauseBtn.textContent = engine.isPaused ? "Resume" : "Pause";
+        progressLabel.textContent = `${pct}% • ${timerText} • ${score} pts`;
+
+        if (engine.completed) {
+          statusMsg.textContent = "Selesai! Gambar asli sudah muncul.";
+        } else if (engine.timeExpired) {
+          statusMsg.textContent = "Waktu 2x Fast habis.";
+        } else if (engine.isPaused) {
+          statusMsg.textContent = "Dijeda (Pause).";
+        } else if (engine.isDelivering) {
+          statusMsg.textContent = engine.mode === "normal"
+            ? "Kurir kantoran sedang mengantar warna..."
+            : "Mode 2x Fast sedang mengisi...";
+        } else {
+          statusMsg.textContent = engine.mode === "fast2x"
+            ? "2x Fast aktif (timer jalan). Klik warna di tray untuk mengirim."
+            : "Klik salah satu warna di tray untuk mengirim kurir.";
+        }
 
         if (ev.timeExpired) {
           const retryFast = confirm("Waktu 03:00 habis! OK = ulang 2x Fast, Cancel = pindah Normal.");
@@ -123,7 +151,7 @@
       localStorage.setItem("ki_level", levelIdx);
       levelSelect.value = levelIdx;
       const cfg = LEVELS[levelIdx];
-      document.getElementById("playerLabel").textContent = `${username} • Lv.${cfg.level} ${cfg.name}`;
+      playerLabel.textContent = `${username} • Lv.${cfg.level} ${cfg.name}`;
       statusMsg.textContent = "Memuat gambar...";
 
       const img = new Image();
@@ -155,16 +183,16 @@
     };
 
     levelSelect.onchange = () => loadLevel(Number(levelSelect.value));
-    document.getElementById("nextBtn").onclick = () => loadLevel((levelIdx + 1) % LEVELS.length);
-    document.getElementById("normalModeBtn").onclick = () => engine.setNormalMode();
-    document.getElementById("fast2xBtn").onclick = () => engine.activateFast2xMode();
+    nextBtn.onclick = () => loadLevel((levelIdx + 1) % LEVELS.length);
+    normalModeBtn.onclick = () => engine.setNormalMode();
+    fast2xBtn.onclick = () => engine.activateFast2xMode();
     pauseBtn.onclick = () => engine.togglePause();
-    document.getElementById("ghostBtn").onclick = () => engine.toggleGhost();
+    ghostBtn.onclick = () => engine.toggleGhost();
     muteBtn.onclick = () => {
       const muted = engine.toggleMute();
       muteBtn.textContent = muted ? "SFX Off" : "SFX On";
     };
-    document.getElementById("resetBtn").onclick = () => loadLevel(levelIdx);
+    resetBtn.onclick = () => loadLevel(levelIdx);
   </script>
 </body>
 </html>
