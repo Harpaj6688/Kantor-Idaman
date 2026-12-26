@@ -16,6 +16,7 @@ export class MosaicEngine {
     this.activeQueue = [];
     this.selectedColor = null;
     this.completed = false;
+    this.wrongFlash = null;
   }
 
   loadFromImage(img, gridSize) {
@@ -24,7 +25,6 @@ export class MosaicEngine {
     tmp.height = gridSize;
     const tctx = tmp.getContext("2d");
 
-    // Center-crop ke persegi sebelum di-sample ke grid
     const minSide = Math.min(img.width, img.height);
     const sx = (img.width - minSide) / 2;
     const sy = (img.height - minSide) / 2;
@@ -45,6 +45,7 @@ export class MosaicEngine {
     this.placedGrid = Array(gridSize * gridSize).fill(false);
     this.palette = [...paletteSet];
     this.completed = false;
+    this.wrongFlash = null;
     this.rollQueue();
     this.draw();
   }
@@ -56,7 +57,7 @@ export class MosaicEngine {
 
     const count = Math.min(3, pool.length);
     let guard = 0;
-    while (this.activeQueue.length < count && guard < 30) {
+    while (this.activeQueue.length < count && guard < 40) {
       const pick = pool[Math.floor(Math.random() * pool.length)];
       if (!this.activeQueue.includes(pick)) this.activeQueue.push(pick);
       guard++;
@@ -73,16 +74,27 @@ export class MosaicEngine {
   handleTap(clientX, clientY) {
     if (!this.selectedColor || this.completed) return;
     const rect = this.canvas.getBoundingClientRect();
-    const x = Math.floor((((clientX - rect.left) * (this.canvas.width / rect.width))) / (this.canvas.width / this.gridSize));
-    const y = Math.floor((((clientY - rect.top) * (this.canvas.height / rect.height))) / (this.canvas.height / this.gridSize));
+    const x = Math.floor(((clientX - rect.left) * (this.canvas.width / rect.width)) / (this.canvas.width / this.gridSize));
+    const y = Math.floor(((clientY - rect.top) * (this.canvas.height / rect.height)) / (this.canvas.height / this.gridSize));
     if (x < 0 || y < 0 || x >= this.gridSize || y >= this.gridSize) return;
 
     const idx = y * this.gridSize + x;
-    if (!this.placedGrid[idx] && this.targetGrid[idx] === this.selectedColor) {
+    if (this.placedGrid[idx]) return;
+
+    if (this.targetGrid[idx] === this.selectedColor) {
       this.placedGrid[idx] = true;
       const stillNeeds = this.targetGrid.some((hex, i) => !this.placedGrid[i] && hex === this.selectedColor);
       if (!stillNeeds) this.rollQueue();
       this.draw();
+    } else {
+      this.wrongFlash = { x, y, until: performance.now() + 260 };
+      this.draw();
+      setTimeout(() => {
+        if (this.wrongFlash && performance.now() >= this.wrongFlash.until) {
+          this.wrongFlash = null;
+          this.draw();
+        }
+      }, 280);
     }
   }
 
@@ -105,6 +117,18 @@ export class MosaicEngine {
         this.ctx.strokeStyle = "#2d3540";
         this.ctx.strokeRect(x + 1, y + 1, cell - 2, cell - 2);
       }
+    }
+
+    if (this.wrongFlash && performance.now() < this.wrongFlash.until) {
+      this.ctx.strokeStyle = "#ef4444";
+      this.ctx.lineWidth = 3;
+      this.ctx.strokeRect(
+        this.wrongFlash.x * cell + 2,
+        this.wrongFlash.y * cell + 2,
+        cell - 4,
+        cell - 4
+      );
+      this.ctx.lineWidth = 1;
     }
 
     const pct = Math.round((done / (size * size)) * 100);
