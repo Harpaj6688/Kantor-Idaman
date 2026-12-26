@@ -159,6 +159,7 @@ export class MosaicEngine {
     this.timeExpired = false;
     this.completed = false;
     this.worker = null;
+    this.pendingCells = [];
 
     const tmp = document.createElement("canvas");
     tmp.width = gridSize;
@@ -280,7 +281,7 @@ export class MosaicEngine {
     return this.isPaused;
   }
 
-  // Dipanggil saat USER klik warna di tray
+  // Rule 1: cuma jalan setelah user klik warna di tray
   deliverColor(hex) {
     if (this.completed || this.timeExpired || this.isPaused || this.isDelivering) return;
     const cells = this.collectCellsForColor(hex);
@@ -293,8 +294,9 @@ export class MosaicEngine {
     this.isDelivering = true;
 
     const isFast = this.mode === "fast2x";
-    const intervalMs = isFast ? 38 : 220;
-    const batch = isFast ? 2 : 1;
+    // Rule 2 & 3: default pelan (420ms, 1 cell), 2x fast terasa ngebut tapi tidak instan beres (130ms, 1 cell)
+    const intervalMs = isFast ? 130 : 420;
+    const batch = 1;
     const cellSize = this.canvas.width / this.gridSize;
 
     this.onUpdate?.({ type: "queue" });
@@ -340,7 +342,7 @@ export class MosaicEngine {
         this.score += isFast ? 20 : 10;
         this.stepCounter += 1;
 
-        if (isFast ? this.stepCounter % 3 === 1 : this.stepCounter % 2 === 1) {
+        if (isFast ? this.stepCounter % 2 === 1 : true) {
           this.sfx.playTurnSignalTick(this.stepCounter % 8);
         }
       }
