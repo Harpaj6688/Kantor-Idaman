@@ -5,38 +5,69 @@ export function getBufferCapacityByTier(tier = "Easy") {
   return 3;
 }
 
-// Cek apakah sel target punya jalur akses (BFS) dari tepi luar atau sel yang sudah terisi
-export function hasAccessPath(gridSize, placedGrid, targetIdx) {
-  if (placedGrid[targetIdx]) return false;
-  const visited = new Uint8Array(gridSize * gridSize);
+// Cek jalur BFS 4-arah dari tepi grid lewat sel yang SUDAH terisi saja (bukan sel kosong lain)
+export function findPathToCell(gridSize, placedGrid, targetIdx) {
+  if (placedGrid[targetIdx]) return null;
+  const total = gridSize * gridSize;
+  const parent = new Int32Array(total).fill(-1);
+  const visited = new Uint8Array(total);
   const queue = [];
 
-  const isOpen = (idx) => placedGrid[idx] || idx === targetIdx;
-  const pushIfOpen = (idx) => {
-    if (!visited[idx] && isOpen(idx)) {
+  const tryEnqueueEdge = (idx) => {
+    if (!visited[idx] && placedGrid[idx]) {
       visited[idx] = 1;
       queue.push(idx);
     }
   };
 
   for (let i = 0; i < gridSize; i++) {
-    pushIfOpen(i);
-    pushIfOpen((gridSize - 1) * gridSize + i);
-    pushIfOpen(i * gridSize);
-    pushIfOpen(i * gridSize + (gridSize - 1));
+    tryEnqueueEdge(i);
+    tryEnqueueEdge((gridSize - 1) * gridSize + i);
+    tryEnqueueEdge(i * gridSize);
+    tryEnqueueEdge(i * gridSize + (gridSize - 1));
   }
 
+  let foundFrom = -1;
   while (queue.length) {
     const cur = queue.shift();
-    if (cur === targetIdx) return true;
     const x = cur % gridSize;
     const y = Math.floor(cur / gridSize);
-    if (x > 0) pushIfOpen(cur - 1);
-    if (x < gridSize - 1) pushIfOpen(cur + 1);
-    if (y > 0) pushIfOpen(cur - gridSize);
-    if (y < gridSize - 1) pushIfOpen(cur + gridSize);
+
+    const neighbors = [];
+    if (x > 0) neighbors.push(cur - 1);
+    if (x < gridSize - 1) neighbors.push(cur + 1);
+    if (y > 0) neighbors.push(cur - gridSize);
+    if (y < gridSize - 1) neighbors.push(cur + gridSize);
+
+    for (const n of neighbors) {
+      if (n === targetIdx) {
+        foundFrom = cur;
+        break;
+      }
+      if (!visited[n] && placedGrid[n]) {
+        visited[n] = 1;
+        parent[n] = cur;
+        queue.push(n);
+      }
+    }
+    if (foundFrom !== -1) break;
   }
-  return false;
+
+  if (foundFrom === -1) return null;
+
+  // Rekonstruksi rute sel yang sudah terisi menuju targetIdx
+  const path = [targetIdx];
+  let cur = foundFrom;
+  while (cur !== -1) {
+    path.push(cur);
+    cur = parent[cur];
+  }
+  path.reverse();
+  return path;
+}
+
+export function hasAccessPath(gridSize, placedGrid, targetIdx) {
+  return findPathToCell(gridSize, placedGrid, targetIdx) !== null;
 }
 
 export function findReachableCellsForColor(gridSize, targetGrid, placedGrid, hex) {
@@ -49,43 +80,19 @@ export function findReachableCellsForColor(gridSize, targetGrid, placedGrid, hex
   return reachable;
 }
 
+// Game over jika semua slot buffer terisi DAN tidak ada satu pun warna di slot yang punya jalur masuk
 export function isBufferDeadlocked(gridSize, targetGrid, placedGrid, slots, capacity) {
   if (slots.length < capacity) return false;
   return slots.every((hex) => findReachableCellsForColor(gridSize, targetGrid, placedGrid, hex).length === 0);
 }
 
-// Animasi kurir berjalan dari (fromX, fromY) ke (toX, toY)
-export function animateCourierWalk(ctx, state, cellSize, onArrive) {
-  const duration = state.durationMs ?? 240;
-  const start = performance.now();
-
-  function frame(now) {
-    const t = Math.min(1, (now - start) / duration);
-    const ease = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
-    const x = state.fromX + (state.toX - state.fromX) * ease;
-    const y = state.fromY + (state.toY - state.fromY) * ease;
-    const stepPhase = Math.sin(t * Math.PI * 6);
-
-    drawCourierSprite(ctx, x, y, state.hex, cellSize, stepPhase);
-
-    if (t < 1) {
-      state.rafId = requestAnimationFrame(frame);
-    } else {
-      state.rafId = null;
-      onArrive?.();
-    }
-  }
-
-  state.rafId = requestAnimationFrame(frame);
-}
-
 export function drawCourierSprite(ctx, x, y, hex, cellSize, stepPhase = 0) {
-  const scale = Math.max(0.6, Math.min(1.3, cellSize / 22));
+  const scale = Math.max(0.55, Math.min(1.25, cellSize / 20));
   ctx.save();
   ctx.translate(x, y);
   ctx.scale(scale, scale);
 
-  ctx.strokeStyle = "#111827";
+  ctx.strokeStyle = "#0f172a";
   ctx.lineWidth = 2.2;
   ctx.beginPath();
   ctx.moveTo(-2, 3); ctx.lineTo(-4 + stepPhase * 2.5, 9);
