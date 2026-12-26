@@ -5,54 +5,135 @@ function quantizeHex(r, g, b) {
   return `#${hex(q(r))}${hex(q(g))}${hex(q(b))}`;
 }
 
+class SoftSoundFX {
+  constructor() {
+    this.ctx = null;
+    this.muted = false;
+  }
+
+  ensureCtx() {
+    if (this.muted) return null;
+    if (!this.ctx) {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (AudioCtx) this.ctx = new AudioCtx();
+    }
+    if (this.ctx && this.ctx.state === "suspended") {
+      this.ctx.resume().catch(() => {});
+    }
+    return this.ctx;
+  }
+
+  // Suara klik soft ala lampu sen mobil (versi halus, low-pass)
+  playTurnSignalTick(pitchBoost = 0) {
+    const ctx = this.ensureCtx();
+    if (!ctx) return;
+
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const filter = ctx.createBiquadFilter();
+    const gain = ctx.createGain();
+
+    osc.type = "triangle";
+    const baseFreq = 520 + Math.min(240, pitchBoost * 18);
+    osc.frequency.setValueAtTime(baseFreq, now);
+    osc.frequency.exponentialRampToValueAtTime(baseFreq * 0.65, now + 0.045);
+
+    filter.type = "lowpass";
+    filter.frequency.setValueAtTime(1450, now);
+
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(0.055, now + 0.006);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.065);
+
+    osc.connect(filter);
+    filter.connect(gain);
+    gain.connect(ctx.destination);
+
+    osc.start(now);
+    osc.stop(now + 0.07);
+  }
+
+  playLockedChime() {
+    const ctx = this.ensureCtx();
+    if (!ctx) return;
+
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(660, now);
+    osc.frequency.exponentialRampToValueAtTime(880, now + 0.12);
+
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(0.04, now + 0.015);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.18);
+
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+
+    osc.start(now);
+    osc.stop(now + 0.2);
+  }
+}
+
 export class MosaicEngine {
   constructor(canvas, onUpdate) {
     this.canvas = canvas;
     this.ctx = canvas.getContext("2d");
     this.onUpdate = onUpdate;
+    this.sfx = new SoftSoundFX();
+
     this.gridSize = 16;
     this.targetGrid = [];
     this.placedGrid = [];
     this.palette = [];
-    this.activeQueue = [];
+    this.unlockedColors = new Set(); // warna yang dibuka sistem
+    this.activeQueue = [];     // pilihan warna aktif dari sistem
     this.selectedColor = null;
     this.completed = false;
-    this.gameOver = false;
-    this.wrongFlash = null;
     this.score = 0;
-    this.combo = 0;
-    this.lives = 5;
+    this.bgColor = null;
+
     this.sourceImg = null;
     this.ghostAlpha = 0;
-    this.isPointerDown = false;
-    this.lastPaintedIdx = -1;
-    this.bgColor = null;
+
+    // Antrean animasi "berjalan" mengisi kotak
+    this.fillTimer = null;
+    this.isFilling = false;
+    this.fillQueue = [];
+    this.fillStepCount = 0;
+  }
+
+  stopFillAnimation() {
+    if (this.fillTimer) {
+      clearInterval(this.fillTimer);
+      this.fillTimer = null;
+    }
+    this.isFilling = false;
+    this.fillQueue = [];
+    this.fillStepCount = 0;
   }
 
   detectBackgroundColor(target, size) {
-    const counts = new Map();
-    const bump = (hex, weight = 1) => counts.set(hex, (counts.get(hex) || 0) + weight);
+    const edgeCounts = new Map();
+    const bump = (hex, w = 1) => edgeCounts.set(hex, (edgeCounts.get(hex) || 0) + w);
 
-    // Sample tepi luar (sangat sering berupa background foto/ilustrasi)
     for (let i = 0; i < size; i++) {
-      bump(target[i], 3); // atas
-      bump(target[(size - 1) * size + i], 3); // bawah
-      bump(target[i * size], 3); // kiri
-      bump(target[i * size + (size - 1)], 3); // kanan
+      bump(target[i], 3);
+      bump(target[(size - 1) * size + i], 3);
+      bump(target[i * size], 3);
+      bump(target[i * size + (size - 1)], 3);
     }
 
-    // Bandingkan dengan warna paling dominan di seluruh grid
     const totalCounts = new Map();
-    for (const hex of target) {
-      totalCounts.set(hex, (totalCounts.get(hex) || 0) + 1);
-    }
+    for (const hex of target) totalCounts.set(hex, (totalCounts.get(hex) || 0) + 1);
 
     let bestHex = null;
     let bestScore = -1;
-    for (const [hex, edgeWeight] of counts.entries()) {
+    for (const [hex, edgeWeight] of edgeCounts.entries()) {
       const total = totalCounts.get(hex) || 0;
-      const ratio = total / (size * size);
-      if (ratio >= 0.16) {
+      if (total / (size * size) >= 0.16) {
         const score = edgeWeight + total * 0.5;
         if (score > bestScore) {
           bestScore = score;
@@ -64,10 +145,9 @@ export class MosaicEngine {
   }
 
   loadFromImage(img, gridSize) {
+    this.stopFillAnimation();
     this.sourceImg = img;
     this.ghostAlpha = 0;
-    this.isPointerDown = false;
-    this.lastPaintedIdx = -1;
 
     const tmp = document.createElement("canvas");
     tmp.width = gridSize;
@@ -95,7 +175,6 @@ export class MosaicEngine {
     this.targetGrid = target;
     this.placedGrid = Array(gridSize * gridSize).fill(false);
 
-    // Auto-fill background supaya pemain fokus merakit objeknya saja
     this.bgColor = this.detectBackgroundColor(target, gridSize);
     if (this.bgColor) {
       for (let i = 0; i < target.length; i++) {
@@ -103,22 +182,33 @@ export class MosaicEngine {
       }
     }
 
-    this.palette = [...paletteSet].filter((hex) => hex !== this.bgColor);
-    if (this.palette.length === 0) this.palette = [...paletteSet];
+    // Urutkan palet objek dari yang paling banyak kotaknya
+    const freq = new Map();
+    for (let i = 0; i < target.length; i++) {
+      if (this.placedGrid[i]) continue;
+      const hex = target[i];
+      freq.set(hex, (freq.get(hex) || 0) + 1);
+    }
+    this.palette = [...freq.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .map(([hex]) => hex);
 
+    // Sistem mengunci warna: buka 3 warna awal saja
+    this.unlockedColors = new Set(this.palette.slice(0, 3));
     this.completed = false;
-    this.gameOver = false;
-    this.wrongFlash = null;
     this.score = 0;
-    this.combo = 0;
-    this.lives = 5;
-    this.rollQueue();
+    this.refreshQueue();
     this.draw();
   }
 
   toggleGhost() {
     this.ghostAlpha = this.ghostAlpha > 0 ? 0 : 0.24;
     this.draw();
+  }
+
+  toggleMute() {
+    this.sfx.muted = !this.sfx.muted;
+    return this.sfx.muted;
   }
 
   countRemaining(hex) {
@@ -129,68 +219,87 @@ export class MosaicEngine {
     return count;
   }
 
-  rollQueue() {
-    const remaining = [...new Set(this.targetGrid.filter((hex, i) => !this.placedGrid[i]))];
-    const pool = remaining.length ? remaining : this.palette;
-    this.activeQueue = [];
-
-    const count = Math.min(4, pool.length);
-    let guard = 0;
-    while (this.activeQueue.length < count && guard < 60) {
-      const pick = pool[Math.floor(Math.random() * pool.length)];
-      if (!this.activeQueue.includes(pick)) this.activeQueue.push(pick);
-      guard++;
+  // Buka warna baru dari palet terkunci jika slot aktif berkurang
+  unlockNextIfNeeded() {
+    const remainingLocked = this.palette.filter(
+      (hex) => !this.unlockedColors.has(hex) && this.countRemaining(hex) > 0
+    );
+    while (this.activeQueue.length < 3 && remainingLocked.length > 0) {
+      const nextHex = remainingLocked.shift();
+      this.unlockedColors.add(nextHex);
+      this.activeQueue.push(nextHex);
     }
+  }
+
+  refreshQueue() {
+    const active = [...this.unlockedColors].filter((hex) => this.countRemaining(hex) > 0);
+    this.activeQueue = active.slice(0, 4);
+    this.unlockNextIfNeeded();
     this.selectedColor = this.activeQueue[0] || null;
     this.onUpdate?.({ type: "queue" });
   }
 
-  selectColor(hex) {
-    this.selectedColor = hex;
-    this.draw();
-    this.onUpdate?.({ type: "queue" });
+  rerollLockedChallenge() {
+    if (this.isFilling || this.completed) return;
+    const remaining = this.palette.filter((hex) => this.countRemaining(hex) > 0);
+    if (remaining.length <= 1) return;
+
+    // Putar tantangan warna yang disediakan sistem (tetap terbatas)
+    const shuffled = [...remaining].sort(() => Math.random() - 0.5);
+    this.unlockedColors = new Set(shuffled.slice(0, Math.min(3, shuffled.length)));
+    this.sfx.playTurnSignalTick(2);
+    this.refreshQueue();
   }
 
-  getCellCoords(clientX, clientY) {
-    const rect = this.canvas.getBoundingClientRect();
-    const x = Math.floor(((clientX - rect.left) * (this.canvas.width / rect.width)) / (this.canvas.width / this.gridSize));
-    const y = Math.floor(((clientY - rect.top) * (this.canvas.height / rect.height)) / (this.canvas.height / this.gridSize));
-    if (x < 0 || y < 0 || x >= this.gridSize || y >= this.gridSize) return null;
-    return { x, y, idx: y * this.gridSize + x };
-  }
+  // Klik 1 warna -> warna otomatis berjalan mengisi kotak kosong yang cocok
+  triggerColorWave(hex) {
+    if (this.completed || this.isFilling) return;
+    if (!this.unlockedColors.has(hex)) return;
 
-  handleTap(clientX, clientY, isDrag = false) {
-    if (!this.selectedColor || this.completed || this.gameOver) return;
-    const cell = this.getCellCoords(clientX, clientY);
-    if (!cell) return;
-
-    const { x, y, idx } = cell;
-    if (isDrag && idx === this.lastPaintedIdx) return;
-    this.lastPaintedIdx = idx;
-
-    if (this.placedGrid[idx]) return;
-
-    if (this.targetGrid[idx] === this.selectedColor) {
-      this.placedGrid[idx] = true;
-      this.combo += 1;
-      this.score += 10 * this.combo;
-
-      if (this.countRemaining(this.selectedColor) === 0) this.rollQueue();
-      else this.onUpdate?.({ type: "queue" });
-      this.draw();
-    } else if (!isDrag) {
-      this.combo = 0;
-      this.lives -= 1;
-      this.wrongFlash = { x, y, until: performance.now() + 260 };
-      if (this.lives <= 0) this.gameOver = true;
-      this.draw();
-      setTimeout(() => {
-        if (this.wrongFlash && performance.now() >= this.wrongFlash.until) {
-          this.wrongFlash = null;
-          this.draw();
-        }
-      }, 280);
+    const indices = [];
+    for (let i = 0; i < this.targetGrid.length; i++) {
+      if (!this.placedGrid[i] && this.targetGrid[i] === hex) {
+        indices.push(i);
+      }
     }
+    if (indices.length === 0) {
+      this.refreshQueue();
+      return;
+    }
+
+    this.selectedColor = hex;
+    this.fillQueue = indices;
+    this.isFilling = true;
+    this.fillStepCount = 0;
+    this.onUpdate?.({ type: "queue" });
+
+    // Kecepatan wave menyesuaikan ukuran grid biar tetap snappy
+    const batchSize = this.gridSize >= 32 ? 4 : this.gridSize >= 24 ? 2 : 1;
+    const intervalMs = this.gridSize >= 32 ? 26 : 36;
+
+    this.fillTimer = setInterval(() => {
+      if (!this.fillQueue.length) {
+        this.stopFillAnimation();
+        this.sfx.playLockedChime();
+        this.refreshQueue();
+        this.draw();
+        return;
+      }
+
+      for (let b = 0; b < batchSize && this.fillQueue.length; b++) {
+        const idx = this.fillQueue.shift();
+        this.placedGrid[idx] = true;
+        this.score += 10;
+        this.fillStepCount += 1;
+      }
+
+      // Ritme klik soft ala lampu sen mobil
+      if (this.fillStepCount % 2 === 1) {
+        this.sfx.playTurnSignalTick(this.fillStepCount % 8);
+      }
+
+      this.draw();
+    }, intervalMs);
   }
 
   drawRoundedPiece(x, y, size, radius, fill, stroke) {
@@ -235,33 +344,21 @@ export class MosaicEngine {
         const stroke = isBg ? "rgba(255,255,255,0.04)" : "rgba(255,255,255,0.1)";
         this.drawRoundedPiece(x + pad, y + pad, cell - pad * 2, rad, fill, stroke);
       } else {
-        const isHint = this.targetGrid[i] === this.selectedColor;
-        const bg = this.ghostAlpha > 0
-          ? (isHint ? "rgba(78,168,222,0.16)" : "rgba(18,20,23,0.45)")
-          : (isHint ? "#232a35" : "#161a20");
-        const border = isHint ? "#6b7280" : "rgba(45,53,64,0.6)";
+        const isUnlocked = this.unlockedColors.has(this.targetGrid[i]);
+        const isSelected = this.targetGrid[i] === this.selectedColor;
+        const bg = isSelected
+          ? "rgba(78,168,222,0.22)"
+          : isUnlocked
+            ? "#232a35"
+            : "#14181e";
+        const border = isSelected ? "#7dd3fc" : "rgba(45,53,64,0.65)";
         this.drawRoundedPiece(x + pad, y + pad, cell - pad * 2, rad, bg, border);
-
-        if (isHint && size <= 24) {
-          this.ctx.fillStyle = this.selectedColor;
-          this.ctx.globalAlpha = 0.55;
-          this.ctx.beginPath();
-          this.ctx.arc(x + cell / 2, y + cell / 2, Math.max(2, cell * 0.14), 0, Math.PI * 2);
-          this.ctx.fill();
-          this.ctx.globalAlpha = 1;
-        }
       }
-    }
-
-    if (this.wrongFlash && performance.now() < this.wrongFlash.until) {
-      this.ctx.strokeStyle = "#ef4444";
-      this.ctx.lineWidth = 2.5;
-      this.ctx.strokeRect(this.wrongFlash.x * cell + 1.5, this.wrongFlash.y * cell + 1.5, cell - 3, cell - 3);
-      this.ctx.lineWidth = 1;
     }
 
     const pct = Math.round((done / (size * size)) * 100);
     if (done === size * size) {
+      this.stopFillAnimation();
       this.completed = true;
       if (this.sourceImg) {
         const minSide = Math.min(this.sourceImg.width, this.sourceImg.height);
@@ -275,10 +372,8 @@ export class MosaicEngine {
       type: "progress",
       pct,
       completed: this.completed,
-      gameOver: this.gameOver,
       score: this.score,
-      combo: this.combo,
-      lives: this.lives
+      isFilling: this.isFilling
     });
   }
 }
