@@ -10,7 +10,7 @@
   <div class="wrap">
     <div class="card" id="entryScreen">
       <h1>Kantor Idaman</h1>
-      <p>Klik warna di tray untuk mengirim kurir kantoran merakit objek.</p>
+      <p>Klik warna di tray untuk masuk ke slot dock, lalu kurir akan berjalan lewat celah BFS.</p>
       <div class="row">
         <input id="usernameInput" placeholder="Masukkan username..." maxlength="20" />
         <button id="startBtn">Mulai</button>
@@ -20,7 +20,7 @@
     <div class="card hidden" id="gameScreen">
       <div class="meta">
         <span id="playerLabel">-</span>
-        <span id="progressLabel">0% • ⏸ 03:00 • 0 pts</span>
+        <span id="progressLabel">0% • ⏸ 03:00 • 0 pts • 💳 0</span>
       </div>
 
       <div class="row-top">
@@ -34,27 +34,42 @@
       </div>
 
       <div class="status" id="statusMsg"></div>
-      <canvas id="board" width="480" height="480"></canvas>
+
+      <div class="board-wrap">
+        <img id="blueprintBg" class="blueprint-bg" alt="" />
+        <canvas id="board" width="480" height="480"></canvas>
+      </div>
+
       <div class="slot-dock" id="slotDock"></div>
       <div class="tray" id="colorTray"></div>
 
       <div class="row">
         <button class="secondary" id="pauseBtn">Pause</button>
-        <button class="secondary" id="ghostBtn">Intip</button>
         <button class="secondary" id="muteBtn">SFX On</button>
         <button class="secondary" id="resetBtn">Reset</button>
       </div>
     </div>
   </div>
 
+  <div class="modal-backdrop hidden" id="resultModal">
+    <div class="modal-card">
+      <h2 id="modalTitle" style="margin:0;font-size:18px;">Hasil Level</h2>
+      <p id="modalDesc" style="margin:0;font-size:13px;color:#9aa4b2;"></p>
+      <div class="row" id="modalActions"></div>
+    </div>
+  </div>
+
   <script type="module">
     import { LEVELS } from "./src/levels.js";
     import { MosaicEngine } from "./src/engine.js";
+    import { ProgressionManager } from "./src/progression.js";
 
     const entryScreen = document.getElementById("entryScreen");
     const gameScreen = document.getElementById("gameScreen");
     const usernameInput = document.getElementById("usernameInput");
     const levelSelect = document.getElementById("levelSelect");
+    const blueprintBg = document.getElementById("blueprintBg");
+    const slotDock = document.getElementById("slotDock");
     const colorTray = document.getElementById("colorTray");
     const statusMsg = document.getElementById("statusMsg");
     const board = document.getElementById("board");
@@ -63,13 +78,20 @@
     const normalModeBtn = document.getElementById("normalModeBtn");
     const fast2xBtn = document.getElementById("fast2xBtn");
     const pauseBtn = document.getElementById("pauseBtn");
-    const ghostBtn = document.getElementById("ghostBtn");
     const muteBtn = document.getElementById("muteBtn");
     const resetBtn = document.getElementById("resetBtn");
     const nextBtn = document.getElementById("nextBtn");
 
+    const resultModal = document.getElementById("resultModal");
+    const modalTitle = document.getElementById("modalTitle");
+    const modalDesc = document.getElementById("modalDesc");
+    const modalActions = document.getElementById("modalActions");
+
+    const progression = new ProgressionManager();
     let username = localStorage.getItem("ki_user") || "harpaj";
     let levelIdx = Number(localStorage.getItem("ki_level") || 0);
+    let modalShownForRun = false;
+    let sp1Ticker = null;
     usernameInput.value = username;
 
     LEVELS.forEach((cfg, i) => {
@@ -85,76 +107,203 @@
       return `${m}:${s}`;
     }
 
+    function hideModal() {
+      resultModal.classList.add("hidden");
+      if (sp1Ticker) {
+        clearInterval(sp1Ticker);
+        sp1Ticker = null;
+      }
+    }
+
+    function renderSlotDock() {
+      const cap = engine.slotCapacity || 3;
+      const slots = engine.slots || [];
+      slotDock.style.setProperty("--slot-count", cap);
+      slotDock.innerHTML = "";
+
+      for (let i = 0; i < cap; i++) {
+        const box = document.createElement("div");
+        const hex = slots[i];
+        box.className = "slot-box" + (hex ? " filled" : "");
+        if (hex) {
+          box.style.background = hex;
+          box.textContent = `#${i + 1}`;
+        } else {
+          box.textContent = "KOSONG";
+        }
+        slotDock.appendChild(box);
+      }
+    }
+
+    function renderColorTray() {
+      colorTray.innerHTML = "";
+      engine.colorOptions.forEach((hex, idx) => {
+        const btn = document.createElement("button");
+        const left = engine.countRemaining(hex);
+        const isLocked = typeof engine.isColorLocked === "function" ? engine.isColorLocked(hex) : false;
+        const isActive = idx === engine.currentColorIdx;
+        const isDone = left === 0;
+        const slotFull = (engine.slots?.length || 0) >= (engine.slotCapacity || 3);
+
+        btn.className = "swatch" + (isActive ? " active" : "");
+        btn.style.background = hex;
+        btn.style.opacity = isDone ? "0.35" : isLocked ? "0.65" : "1";
+        btn.textContent = isDone ? "✓" : isLocked ? `🔒${left}` : left;
+        btn.style.color = "#fff";
+        btn.style.fontWeight = "700";
+        btn.style.fontSize = "11px";
+        btn.style.textShadow = "0 1px 3px rgba(0,0,0,0.85)";
+        btn.disabled = isDone || engine.isPaused || engine.completed || engine.gameOver || engine.timeExpired || slotFull;
+        btn.onclick = () => engine.queueColorToSlot(hex);
+        colorTray.appendChild(btn);
+      });
+    }
+
+    function showWinModal() {
+      if (modalShownForRun) return;
+      modalShownForRun = true;
+      progression.onWinLevel(1);
+      updateHud();
+
+      modalTitle.textContent = "Level Selesai! 🎉";
+      modalDesc.textContent = `Kamu menang dan mendapat +1 credit (Total: ${progression.state.credits}).`;
+      modalActions.innerHTML = "";
+
+      const nextLevelBtn = document.createElement("button");
+      nextLevelBtn.textContent = "Next Level";
+      nextLevelBtn.onclick = () => {
+        hideModal();
+        loadLevel((levelIdx + 1) % LEVELS.length);
+      };
+      modalActions.appendChild(nextLevelBtn);
+      resultModal.classList.remove("hidden");
+    }
+
+    function showLoseModal(reasonText) {
+      if (modalShownForRun) return;
+      modalShownForRun = true;
+      progression.onLoseLevel(levelIdx);
+      updateHud();
+
+      const updateLoseView = () => {
+        const remMs = progression.getSp1RemainingMs();
+        const isSp1 = remMs > 0;
+        modalTitle.textContent = isSp1 ? "SP1 / Lembur Aktif ⚠️" : "Gagal / Game Over";
+        modalDesc.textContent = isSp1
+          ? `3x kalah beruntun! Cooldown lembur tersisa ${formatMMSS(Math.ceil(remMs / 1000))}.`
+          : `${reasonText} • Credit: ${progression.state.credits}`;
+
+        modalActions.innerHTML = "";
+
+        const contBtn = document.createElement("button");
+        contBtn.textContent = `Lanjut (-1 Credit: ${progression.state.credits})`;
+        contBtn.disabled = !progression.canContinue();
+        contBtn.onclick = () => {
+          if (!progression.consumeContinueCredit()) return;
+          hideModal();
+          loadLevel(levelIdx);
+        };
+
+        const retryLastBtn = document.createElement("button");
+        retryLastBtn.className = "secondary";
+        retryLastBtn.textContent = "Restart Level Ini";
+        retryLastBtn.disabled = isSp1;
+        retryLastBtn.onclick = () => {
+          hideModal();
+          loadLevel(levelIdx);
+        };
+
+        const restartLv1Btn = document.createElement("button");
+        restartLv1Btn.className = "secondary";
+        restartLv1Btn.textContent = "Restart Lv.1";
+        restartLv1Btn.disabled = isSp1;
+        restartLv1Btn.onclick = () => {
+          hideModal();
+          loadLevel(0);
+        };
+
+        modalActions.append(contBtn, retryLastBtn, restartLv1Btn);
+      };
+
+      updateLoseView();
+      resultModal.classList.remove("hidden");
+
+      if (progression.getSp1RemainingMs() > 0) {
+        sp1Ticker = setInterval(() => {
+          updateLoseView();
+          if (progression.getSp1RemainingMs() === 0) {
+            clearInterval(sp1Ticker);
+            sp1Ticker = null;
+          }
+        }, 1000);
+      }
+    }
+
+    function updateHud(pct = 0) {
+      const rem = engine.remainingSec ?? 180;
+      const active = engine.timerActive ?? false;
+      const score = engine.score ?? 0;
+      const timerText = active ? `⏱ ${formatMMSS(rem)}` : `⏸ ${formatMMSS(rem)}`;
+      progressLabel.textContent = `${pct}% • ${timerText} • ${score} pts • 💳 ${progression.state.credits}`;
+    }
+
     const engine = new MosaicEngine(board, (ev) => {
       normalModeBtn.classList.toggle("active-mode", engine.mode === "normal");
       fast2xBtn.classList.toggle("active-mode", engine.mode === "fast2x");
       pauseBtn.textContent = engine.isPaused ? "Resume" : "Pause";
 
       if (ev.type === "locked") {
-        statusMsg.textContent = "Warna ini masih terkunci (🔒). Selesaikan cicilan warna lain dulu.";
+        statusMsg.textContent = "Warna ini masih terkunci (🔒).";
         return;
       }
 
-      if (ev.type === "queue") {
-        colorTray.innerHTML = "";
-        engine.colorOptions.forEach((hex, idx) => {
-          const btn = document.createElement("button");
-          const left = engine.countRemaining(hex);
-          const isLocked = typeof engine.isColorLocked === "function" ? engine.isColorLocked(hex) : false;
-          const isActive = idx === engine.currentColorIdx;
-          const isDone = left === 0;
-          btn.className = "swatch" + (isActive ? " active" : "");
-          btn.style.background = hex;
-          btn.style.opacity = isDone ? "0.35" : isLocked ? "0.65" : "1";
-          btn.textContent = isDone ? "✓" : isLocked ? `🔒${left}` : left;
-          btn.style.color = "#fff";
-          btn.style.fontWeight = "700";
-          btn.style.fontSize = "11px";
-          btn.style.textShadow = "0 1px 3px rgba(0,0,0,0.85)";
-          btn.disabled = engine.isDelivering || isDone || engine.isPaused || engine.completed || engine.timeExpired;
-          btn.onclick = () => engine.deliverColor(hex);
-          colorTray.appendChild(btn);
-        });
+      if (ev.type === "slot_full") {
+        statusMsg.textContent = `Slot dock penuh (${engine.slotCapacity}/${engine.slotCapacity}).`;
+        renderSlotDock();
+        return;
       }
 
-      if (ev.type === "progress" || ev.type === "timer" || ev.type === "status" || ev.type === "timeout") {
-        const rem = ev.remainingSec ?? engine.remainingSec ?? 180;
-        const active = ev.timerActive ?? engine.timerActive ?? false;
-        const pct = ev.pct ?? 0;
-        const score = ev.score ?? engine.score ?? 0;
-        const timerText = active ? `⏱ ${formatMMSS(rem)}` : `⏸ ${formatMMSS(rem)}`;
-
-        progressLabel.textContent = `${pct}% • ${timerText} • ${score} pts`;
+      if (ev.type === "queue" || ev.type === "progress" || ev.type === "timer" || ev.type === "status") {
+        renderSlotDock();
+        renderColorTray();
+        updateHud(ev.pct ?? 0);
 
         if (engine.completed) {
           statusMsg.textContent = "Selesai! Gambar asli sudah muncul.";
+          showWinModal();
+        } else if (engine.gameOver) {
+          statusMsg.textContent = engine.gameOverReason || "Game over: slot penuh & tidak ada celah.";
+          showLoseModal(engine.gameOverReason || "Tidak ada jalur masuk untuk warna di slot.");
         } else if (engine.timeExpired) {
           statusMsg.textContent = "Waktu 2x Fast habis.";
+          showLoseModal("Waktu 03:00 habis.");
         } else if (engine.isPaused) {
           statusMsg.textContent = "Dijeda (Pause).";
         } else if (engine.isDelivering) {
           statusMsg.textContent = engine.mode === "normal"
-            ? "Kurir kantoran sedang mengantar warna..."
-            : "Mode 2x Fast sedang mengisi...";
+            ? "Kurir kantoran sedang berjalan menyusuri celah..."
+            : "Mode 2x Fast sedang mengantar...";
         } else {
-          statusMsg.textContent = engine.mode === "fast2x"
-            ? "2x Fast aktif (timer jalan). Klik warna di tray untuk mengirim."
-            : "Klik salah satu warna di tray untuk mengirim kurir.";
+          statusMsg.textContent = `Slot ${engine.slots.length}/${engine.slotCapacity}. Klik warna di tray untuk mengirim.`;
         }
+      }
 
-        if (ev.timeExpired) {
-          const retryFast = confirm("Waktu 03:00 habis! OK = ulang 2x Fast, Cancel = pindah Normal.");
-          if (retryFast) {
-            loadLevel(levelIdx);
-            setTimeout(() => engine.activateFast2xMode(), 120);
-          } else {
-            engine.setNormalMode();
-          }
-        }
+      if (ev.type === "win") {
+        showWinModal();
+      }
+
+      if (ev.type === "gameover") {
+        showLoseModal(ev.reason || "Slot penuh & kurir tidak punya celah masuk!");
+      }
+
+      if (ev.type === "timeout") {
+        showLoseModal("Waktu 03:00 habis.");
       }
     });
 
     function loadLevel(idx) {
+      hideModal();
+      modalShownForRun = false;
       levelIdx = Math.max(0, Math.min(LEVELS.length - 1, idx));
       localStorage.setItem("ki_level", levelIdx);
       levelSelect.value = levelIdx;
@@ -162,11 +311,17 @@
       playerLabel.textContent = `${username} • Lv.${cfg.level} ${cfg.name}`;
       statusMsg.textContent = "Memuat gambar...";
 
+      const srcUrl = `${cfg.asset}?v=${Date.now()}`;
+      blueprintBg.src = srcUrl;
+
       const img = new Image();
       img.onload = () => {
         statusMsg.textContent = "";
         try {
-          engine.loadFromImage(img, cfg.grid);
+          engine.loadFromImage(img, cfg.grid, cfg.tier);
+          renderSlotDock();
+          renderColorTray();
+          updateHud(0);
         } catch (err) {
           statusMsg.textContent = `Engine error: ${err?.message || err}`;
         }
@@ -181,9 +336,12 @@
         g.fillRect(0, 0, cfg.grid, cfg.grid);
         g.fillStyle = "#4ea8de";
         g.fillRect(1, 1, cfg.grid - 2, Math.max(2, Math.floor(cfg.grid / 2)));
-        engine.loadFromImage(c, cfg.grid);
+        engine.loadFromImage(c, cfg.grid, cfg.tier);
+        renderSlotDock();
+        renderColorTray();
+        updateHud(0);
       };
-      img.src = `${cfg.asset}?v=${Date.now()}`;
+      img.src = srcUrl;
     }
 
     document.getElementById("startBtn").onclick = () => {
@@ -199,7 +357,6 @@
     normalModeBtn.onclick = () => engine.setNormalMode();
     fast2xBtn.onclick = () => engine.activateFast2xMode();
     pauseBtn.onclick = () => engine.togglePause();
-    ghostBtn.onclick = () => engine.toggleGhost();
     muteBtn.onclick = () => {
       const muted = engine.toggleMute();
       muteBtn.textContent = muted ? "SFX Off" : "SFX On";
