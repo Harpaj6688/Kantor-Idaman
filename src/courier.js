@@ -5,17 +5,85 @@ export function getBufferCapacityByTier(tier = "Easy") {
   return 3;
 }
 
-// BFS 4-arah lewat sel KOSONG (!placedGrid) dari tepi luar menuju targetIdx
-export function findPathToCell(gridSize, placedGrid, targetIdx) {
-  if (!Array.isArray(placedGrid) || placedGrid[targetIdx]) return null;
+// Flood-fill ruang terbuka dari tepi luar (hanya melewati sel yang BELUM terisi)
+export function getOutsideOpenSet(gridSize, placedGrid) {
   const total = gridSize * gridSize;
-  if (targetIdx < 0 || targetIdx >= total) return null;
+  const open = new Uint8Array(total);
+  const queue = [];
 
+  const pushIfEmpty = (idx) => {
+    if (!open[idx] && !placedGrid[idx]) {
+      open[idx] = 1;
+      queue.push(idx);
+    }
+  };
+
+  for (let i = 0; i < gridSize; i++) {
+    pushIfEmpty(i);
+    pushIfEmpty((gridSize - 1) * gridSize + i);
+    pushIfEmpty(i * gridSize);
+    pushIfEmpty(i * gridSize + (gridSize - 1));
+  }
+
+  while (queue.length) {
+    const cur = queue.shift();
+    const x = cur % gridSize;
+    const y = Math.floor(cur / gridSize);
+    if (x > 0) pushIfEmpty(cur - 1);
+    if (x < gridSize - 1) pushIfEmpty(cur + 1);
+    if (y > 0) pushIfEmpty(cur - gridSize);
+    if (y < gridSize - 1) pushIfEmpty(cur + gridSize);
+  }
+
+  return open;
+}
+
+// Sel dianggap bisa diisi kurir jika belum terisi DAN bersentuhan (4-arah) dengan ruang luar terbuka
+export function isCellExposedFromOutside(gridSize, placedGrid, targetIdx, openSet = null) {
+  if (placedGrid[targetIdx]) return false;
+  const open = openSet || getOutsideOpenSet(gridSize, placedGrid);
+  const x = targetIdx % gridSize;
+  const y = Math.floor(targetIdx / gridSize);
+
+  if (x === 0 || x === gridSize - 1 || y === 0 || y === gridSize - 1) return true;
+  if (open[targetIdx - 1]) return true;
+  if (open[targetIdx + 1]) return true;
+  if (open[targetIdx - gridSize]) return true;
+  if (open[targetIdx + gridSize]) return true;
+  return false;
+}
+
+// Urutkan sel terluar (paling dekat ke tepi/ruang luar) untuk warna tertentu
+export function findExposedCellsForColor(gridSize, targetGrid, placedGrid, hex) {
+  const open = getOutsideOpenSet(gridSize, placedGrid);
+  const center = (gridSize - 1) / 2;
+  const candidates = [];
+
+  for (let i = 0; i < targetGrid.length; i++) {
+    if (placedGrid[i] || targetGrid[i] !== hex) continue;
+    if (!isCellExposedFromOutside(gridSize, placedGrid, i, open)) continue;
+
+    const x = i % gridSize;
+    const y = Math.floor(i / gridSize);
+    const edgeDist = Math.min(x, y, gridSize - 1 - x, gridSize - 1 - y);
+    const radialDist = Math.hypot(x - center, y - center);
+    candidates.push({ idx: i, edgeDist, radialDist });
+  }
+
+  // Prioritas: paling pinggir dulu, lalu paling luar dari pusat
+  candidates.sort((a, b) => (a.edgeDist - b.edgeDist) || (b.radialDist - a.radialDist));
+  return candidates.map((c) => c.idx);
+}
+
+// Path di area terbuka luar menuju sel target (untuk animasi kurir berjalan di luar)
+export function findOutsidePathToCell(gridSize, placedGrid, targetIdx) {
+  if (placedGrid[targetIdx]) return null;
+  const total = gridSize * gridSize;
   const parent = new Int32Array(total).fill(-1);
   const visited = new Uint8Array(total);
   const queue = [];
 
-  const pushEdgeEmpty = (idx) => {
+  const pushOpen = (idx) => {
     if (!visited[idx] && !placedGrid[idx]) {
       visited[idx] = 1;
       queue.push(idx);
@@ -23,39 +91,28 @@ export function findPathToCell(gridSize, placedGrid, targetIdx) {
   };
 
   for (let i = 0; i < gridSize; i++) {
-    pushEdgeEmpty(i);
-    pushEdgeEmpty((gridSize - 1) * gridSize + i);
-    pushEdgeEmpty(i * gridSize);
-    pushEdgeEmpty(i * gridSize + (gridSize - 1));
+    pushOpen(i);
+    pushOpen((gridSize - 1) * gridSize + i);
+    pushOpen(i * gridSize);
+    pushOpen(i * gridSize + (gridSize - 1));
   }
 
-  let reached = false;
+  let found = false;
   while (queue.length) {
     const cur = queue.shift();
     if (cur === targetIdx) {
-      reached = true;
+      found = true;
       break;
     }
-
     const x = cur % gridSize;
     const y = Math.floor(cur / gridSize);
-    const neighbors = [];
-    if (x > 0) neighbors.push(cur - 1);
-    if (x < gridSize - 1) neighbors.push(cur + 1);
-    if (y > 0) neighbors.push(cur - gridSize);
-    if (y < gridSize - 1) neighbors.push(cur + gridSize);
-
-    for (const n of neighbors) {
-      if (!visited[n] && !placedGrid[n]) {
-        visited[n] = 1;
-        parent[n] = cur;
-        queue.push(n);
-      }
-    }
+    if (x > 0) pushOpen(cur - 1);
+    if (x < gridSize - 1) pushOpen(cur + 1);
+    if (y > 0) pushOpen(cur - gridSize);
+    if (y < gridSize - 1) pushOpen(cur + gridSize);
   }
 
-  if (!reached) return null;
-
+  if (!found) return null;
   const path = [];
   let cur = targetIdx;
   while (cur !== -1) {
@@ -66,24 +123,10 @@ export function findPathToCell(gridSize, placedGrid, targetIdx) {
   return path;
 }
 
-export function hasAccessPath(gridSize, placedGrid, targetIdx) {
-  return findPathToCell(gridSize, placedGrid, targetIdx) !== null;
-}
-
-export function findReachableCellsForColor(gridSize, targetGrid, placedGrid, hex) {
-  const reachable = [];
-  for (let i = 0; i < targetGrid.length; i++) {
-    if (!placedGrid[i] && targetGrid[i] === hex && hasAccessPath(gridSize, placedGrid, i)) {
-      reachable.push(i);
-    }
-  }
-  return reachable;
-}
-
 export function isBufferDeadlocked(gridSize, targetGrid, placedGrid, slots, capacity) {
   if (!Array.isArray(slots) || slots.length < capacity) return false;
   return slots.every(
-    (hex) => findReachableCellsForColor(gridSize, targetGrid, placedGrid, hex).length === 0
+    (hex) => findExposedCellsForColor(gridSize, targetGrid, placedGrid, hex).length === 0
   );
 }
 
