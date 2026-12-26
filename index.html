@@ -99,6 +99,15 @@
       opt.value = i;
       opt.textContent = `Lv.${cfg.level} ${cfg.name} (${cfg.tier})`;
       levelSelect.appendChild(opt);
+
+      window.addEventListener("error", (e) => {
+  const el = document.getElementById("statusMsg");
+  if (el) el.textContent = `JS Error: ${e.message} (${e.filename?.split("/").pop()}:${e.lineno})`;
+});
+window.addEventListener("unhandledrejection", (e) => {
+  const el = document.getElementById("statusMsg");
+  if (el) el.textContent = `Module Error: ${e.reason?.message || e.reason}`;
+});
     });
 
     function formatMMSS(sec) {
