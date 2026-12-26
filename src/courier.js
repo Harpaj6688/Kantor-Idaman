@@ -5,7 +5,6 @@ export function getBufferCapacityByTier(tier = "Easy") {
   return 3;
 }
 
-// Flood-fill ruang terbuka dari tepi luar (hanya melewati sel yang BELUM terisi)
 export function getOutsideOpenSet(gridSize, placedGrid) {
   const total = gridSize * gridSize;
   const open = new Uint8Array(total);
@@ -38,7 +37,6 @@ export function getOutsideOpenSet(gridSize, placedGrid) {
   return open;
 }
 
-// Sel dianggap bisa diisi kurir jika belum terisi DAN bersentuhan (4-arah) dengan ruang luar terbuka
 export function isCellExposedFromOutside(gridSize, placedGrid, targetIdx, openSet = null) {
   if (placedGrid[targetIdx]) return false;
   const open = openSet || getOutsideOpenSet(gridSize, placedGrid);
@@ -46,14 +44,13 @@ export function isCellExposedFromOutside(gridSize, placedGrid, targetIdx, openSe
   const y = Math.floor(targetIdx / gridSize);
 
   if (x === 0 || x === gridSize - 1 || y === 0 || y === gridSize - 1) return true;
-  if (open[targetIdx - 1]) return true;
-  if (open[targetIdx + 1]) return true;
-  if (open[targetIdx - gridSize]) return true;
-  if (open[targetIdx + gridSize]) return true;
+  if (x > 0 && open[targetIdx - 1]) return true;
+  if (x < gridSize - 1 && open[targetIdx + 1]) return true;
+  if (y > 0 && open[targetIdx - gridSize]) return true;
+  if (y < gridSize - 1 && open[targetIdx + gridSize]) return true;
   return false;
 }
 
-// Urutkan sel terluar (paling dekat ke tepi/ruang luar) untuk warna tertentu
 export function findExposedCellsForColor(gridSize, targetGrid, placedGrid, hex) {
   const open = getOutsideOpenSet(gridSize, placedGrid);
   const center = (gridSize - 1) / 2;
@@ -70,12 +67,10 @@ export function findExposedCellsForColor(gridSize, targetGrid, placedGrid, hex) 
     candidates.push({ idx: i, edgeDist, radialDist });
   }
 
-  // Prioritas: paling pinggir dulu, lalu paling luar dari pusat
   candidates.sort((a, b) => (a.edgeDist - b.edgeDist) || (b.radialDist - a.radialDist));
   return candidates.map((c) => c.idx);
 }
 
-// Path di area terbuka luar menuju sel target (untuk animasi kurir berjalan di luar)
 export function findOutsidePathToCell(gridSize, placedGrid, targetIdx) {
   if (placedGrid[targetIdx]) return null;
   const total = gridSize * gridSize;
@@ -123,6 +118,30 @@ export function findOutsidePathToCell(gridSize, placedGrid, targetIdx) {
   return path;
 }
 
+// Alias kompatibilitas untuk import lama di src/engine.js
+export function findPathToCell(gridSize, placedGrid, targetIdx) {
+  return findOutsidePathToCell(gridSize, placedGrid, targetIdx);
+}
+
+export function planColorDeliveryBatch(gridSize, targetGrid, placedGrid, hex, quota = 10) {
+  const simPlaced = placedGrid.slice();
+  const targets = [];
+
+  for (let step = 0; step < quota; step++) {
+    const exposed = findExposedCellsForColor(gridSize, targetGrid, simPlaced, hex);
+    if (!exposed.length) break;
+
+    const targetIdx = exposed[0];
+    const path = findOutsidePathToCell(gridSize, simPlaced, targetIdx);
+    if (!path || path.length === 0) break;
+
+    targets.push({ targetIdx, path });
+    simPlaced[targetIdx] = true;
+  }
+
+  return targets;
+}
+
 export function isBufferDeadlocked(gridSize, targetGrid, placedGrid, slots, capacity) {
   if (!Array.isArray(slots) || slots.length < capacity) return false;
   return slots.every(
@@ -159,5 +178,4 @@ export function drawCourierSprite(ctx, x, y, hex, cellSize, stepPhase = 0) {
   ctx.fillStyle = "#0f172a";
   ctx.fillRect(-4, -12, 8, 2.5);
   ctx.restore();
-
 }
