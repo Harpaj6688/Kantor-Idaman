@@ -33,15 +33,15 @@ class SoftSoundFX {
     const gain = ctx.createGain();
 
     osc.type = "triangle";
-    const baseFreq = 520 + Math.min(240, pitchBoost * 18);
+    const baseFreq = 500 + Math.min(220, pitchBoost * 16);
     osc.frequency.setValueAtTime(baseFreq, now);
     osc.frequency.exponentialRampToValueAtTime(baseFreq * 0.65, now + 0.045);
 
     filter.type = "lowpass";
-    filter.frequency.setValueAtTime(1450, now);
+    filter.frequency.setValueAtTime(1400, now);
 
     gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.linearRampToValueAtTime(0.05, now + 0.006);
+    gain.gain.linearRampToValueAtTime(0.048, now + 0.006);
     gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.065);
 
     osc.connect(filter);
@@ -87,33 +87,45 @@ export class MosaicEngine {
     this.targetGrid = [];
     this.placedGrid = [];
     this.palette = [];
-    this.colorOptions = []; // maksimal 10 warna per batch tantangan
+    this.colorOptions = [];
     this.currentColorIdx = 0;
     this.selectedColor = null;
     this.completed = false;
+    this.timeExpired = false;
     this.score = 0;
     this.bgColor = null;
 
     this.sourceImg = null;
     this.ghostAlpha = 0;
 
-    // Auto-runner state
-    this.timer = null;
+    // Mode & Timer (2x Fast = 180 detik, hanya jalan saat aktif)
+    this.mode = "normal"; // "normal" | "fast2x"
+    this.timeLimitSec = 180;
+    this.remainingSec = 180;
+    this.timerActive = false;
+    this.clockInterval = null;
+
+    // Runner & mini office worker animation
+    this.runnerTimer = null;
     this.isRunning = false;
     this.isPaused = false;
-    this.speedMultiplier = 1; // 1x, 2x, 4x
+    this.colorSwitchPauseUntil = 0;
     this.pendingCells = [];
-    this.flyingPiece = null; // { hex, fromX, fromY, toX, toY, progress }
+    this.worker = null; // { x, y, targetX, targetY, hex, stepPhase }
     this.stepCounter = 0;
   }
 
-  stopRunner() {
-    if (this.timer) {
-      clearInterval(this.timer);
-      this.timer = null;
+  stopAllTimers() {
+    if (this.runnerTimer) {
+      clearInterval(this.runnerTimer);
+      this.runnerTimer = null;
+    }
+    if (this.clockInterval) {
+      clearInterval(this.clockInterval);
+      this.clockInterval = null;
     }
     this.isRunning = false;
-    this.flyingPiece = null;
+    this.timerActive = false;
   }
 
   detectBackgroundColor(target, size) {
@@ -146,10 +158,13 @@ export class MosaicEngine {
   }
 
   loadFromImage(img, gridSize) {
-    this.stopRunner();
+    this.stopAllTimers();
     this.sourceImg = img;
     this.ghostAlpha = 0;
     this.isPaused = false;
+    this.timeExpired = false;
+    this.completed = false;
+    this.colorSwitchPauseUntil = 0;
 
     const tmp = document.createElement("canvas");
     tmp.width = gridSize;
@@ -195,14 +210,20 @@ export class MosaicEngine {
       .sort((a, b) => b[1] - a[1])
       .map(([hex]) => hex);
 
-    this.buildNextColorBatch();
-    this.completed = false;
+    this.remainingSec = this.timeLimitSec;
     this.score = 0;
+    this.worker = null;
+    this.buildNextColorBatch();
     this.draw();
-    this.startAutoDelivery();
+
+    // Default: mulai pelan tanpa memaksa timer 2x jalan
+    if (this.mode === "normal") {
+      this.startRunner();
+    } else {
+      this.onUpdate?.({ type: "status" });
+    }
   }
 
-  // Ambil maksimal 10 warna aktif dari sisa objek yang belum selesai
   buildNextColorBatch() {
     const remaining = this.palette.filter((hex) => this.countRemaining(hex) > 0);
     this.colorOptions = remaining.slice(0, 10);
@@ -238,38 +259,81 @@ export class MosaicEngine {
     return this.sfx.muted;
   }
 
-  setSpeed(mult) {
-    this.speedMultiplier = mult;
-    if (this.isRunning && !this.isPaused) {
-      this.startAutoDelivery();
+  // Default normal (pelan + orang kantoran)
+  setNormalMode() {
+    this.mode = "normal";
+    this.timerActive = false;
+    if (this.clockInterval) {
+      clearInterval(this.clockInterval);
+      this.clockInterval = null;
     }
+    this.isPaused = false;
+    if (!this.completed && !this.timeExpired) {
+      this.startRunner();
+    }
+    this.onUpdate?.({ type: "status" });
+  }
+
+  // Klik 2x Fast -> aktifkan countdown 3 menit (180s) & jalankan pengiriman cepat
+  activateFast2xMode() {
+    if (this.completed || this.timeExpired) return;
+    this.mode = "fast2x";
+    this.isPaused = false;
+
+    if (!this.timerActive) {
+      this.timerActive = true;
+      this.clockInterval = setInterval(() => {
+        if (this.completed || this.isPaused || !this.timerActive) return;
+        this.remainingSec -= 1;
+        if (this.remainingSec <= 0) {
+          this.remainingSec = 0;
+          this.timeExpired = true;
+          this.stopAllTimers();
+          this.draw();
+          this.onUpdate?.({ type: "timeout" });
+          return;
+        }
+        this.onUpdate?.({ type: "timer" });
+      }, 1000);
+    }
+
+    this.startRunner();
+    this.onUpdate?.({ type: "status" });
   }
 
   togglePause() {
-    if (this.completed) return false;
+    if (this.completed || this.timeExpired) return false;
     this.isPaused = !this.isPaused;
-    if (!this.isPaused) {
-      this.startAutoDelivery();
+    if (this.isPaused) {
+      if (this.runnerTimer) {
+        clearInterval(this.runnerTimer);
+        this.runnerTimer = null;
+      }
+      this.isRunning = false;
     } else {
-      this.stopRunner();
+      this.startRunner();
     }
     this.onUpdate?.({ type: "status" });
     return this.isPaused;
   }
 
-  // Jalankan pengiriman otomatis warna 1 -> 10 ke kotak kosong yang sesuai
-  startAutoDelivery() {
-    this.stopRunner();
-    if (this.completed || this.isPaused) return;
+  startRunner() {
+    if (this.runnerTimer) {
+      clearInterval(this.runnerTimer);
+      this.runnerTimer = null;
+    }
+    if (this.completed || this.timeExpired || this.isPaused) return;
 
     this.isRunning = true;
-    const baseMs = 95;
-    const intervalMs = Math.max(22, Math.round(baseMs / this.speedMultiplier));
+    const isFast = this.mode === "fast2x";
+    // Default normal jauh lebih pelan supaya transisi warna & orang kantoran kelihatan
+    const intervalMs = isFast ? 42 : 240;
+    const switchDelayMs = isFast ? 220 : 950;
 
-    this.timer = setInterval(() => {
-      if (this.isPaused || this.completed) return;
+    this.runnerTimer = setInterval(() => {
+      if (this.isPaused || this.completed || this.timeExpired) return;
+      if (performance.now() < this.colorSwitchPauseUntil) return;
 
-      // Jika warna aktif saat ini sudah habis, geser otomatis ke warna berikutnya di opsi 10 warna
       if (!this.pendingCells.length) {
         this.sfx.playColorDoneChime();
         this.currentColorIdx += 1;
@@ -278,6 +342,8 @@ export class MosaicEngine {
           const stillHasRemaining = this.palette.some((hex) => this.countRemaining(hex) > 0);
           if (stillHasRemaining) {
             this.buildNextColorBatch();
+            this.colorSwitchPauseUntil = performance.now() + switchDelayMs;
+            return;
           } else {
             this.finishLevel();
             return;
@@ -285,31 +351,43 @@ export class MosaicEngine {
         } else {
           this.selectedColor = this.colorOptions[this.currentColorIdx];
           this.pendingCells = this.collectCellsForColor(this.selectedColor);
+          this.colorSwitchPauseUntil = performance.now() + switchDelayMs;
           this.onUpdate?.({ type: "queue" });
+          this.draw();
+          return;
         }
       }
 
-      const batch = this.speedMultiplier >= 4 ? 3 : this.speedMultiplier >= 2 ? 2 : 1;
+      const batch = isFast ? 2 : 1;
+      const cellSize = this.canvas.width / this.gridSize;
+
       for (let b = 0; b < batch && this.pendingCells.length; b++) {
         const idx = this.pendingCells.shift();
         if (this.placedGrid[idx]) continue;
 
-        const cellSize = this.canvas.width / this.gridSize;
-        const toX = (idx % this.gridSize) * cellSize + cellSize / 2;
-        const toY = Math.floor(idx / this.gridSize) * cellSize + cellSize / 2;
+        const targetX = (idx % this.gridSize) * cellSize + cellSize / 2;
+        const targetY = Math.floor(idx / this.gridSize) * cellSize + cellSize / 2;
 
-        // Titik asal efek "terbang" dari tray warna di bawah canvas
-        const traySlot = this.currentColorIdx % Math.max(1, this.colorOptions.length);
-        const fromX = ((traySlot + 0.5) / Math.max(1, this.colorOptions.length)) * this.canvas.width;
-        const fromY = this.canvas.height + 10;
+        const prevX = this.worker ? this.worker.x : this.canvas.width * 0.5;
+        const prevY = this.worker ? this.worker.y : this.canvas.height + 6;
 
-        this.flyingPiece = { hex: this.selectedColor, fromX, fromY, toX, toY };
+        this.worker = {
+          fromX: prevX,
+          fromY: prevY,
+          x: targetX,
+          y: targetY,
+          hex: this.selectedColor,
+          stepPhase: (this.stepCounter % 2 === 0 ? 1 : -1)
+        };
+
         this.placedGrid[idx] = true;
-        this.score += 10;
+        this.score += isFast ? 20 : 10;
         this.stepCounter += 1;
 
-        if (this.stepCounter % 2 === 1) {
-          this.sfx.playTurnSignalTick(this.stepCounter % 8);
+        if (isFast) {
+          if (this.stepCounter % 3 === 1) this.sfx.playTurnSignalTick(this.stepCounter % 8);
+        } else {
+          this.sfx.playTurnSignalTick(this.stepCounter % 6);
         }
       }
 
@@ -319,7 +397,7 @@ export class MosaicEngine {
   }
 
   finishLevel() {
-    this.stopRunner();
+    this.stopAllTimers();
     this.completed = true;
     this.draw();
   }
@@ -336,6 +414,45 @@ export class MosaicEngine {
       this.ctx.strokeStyle = stroke;
       this.ctx.stroke();
     }
+  }
+
+  // Mini figur orang kantoran yang diskalakan sesuai ukuran grid
+  drawMiniOfficeWorker(worker, cellSize) {
+    if (!worker || this.completed) return;
+    const scale = Math.max(0.55, Math.min(1.35, cellSize / 24));
+    const ctx = this.ctx;
+
+    ctx.save();
+    ctx.translate(worker.x, worker.y);
+    ctx.scale(scale, scale);
+
+    // Kaki melangkah kecil
+    ctx.strokeStyle = "#1f2937";
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.moveTo(-2, 3);
+    ctx.lineTo(-4 + worker.stepPhase * 2, 9);
+    ctx.moveTo(2, 3);
+    ctx.lineTo(4 - worker.stepPhase * 2, 9);
+    ctx.stroke();
+
+    // Badan kemeja kantor + warna paket yang dibawa
+    ctx.fillStyle = "#f8fafc";
+    ctx.fillRect(-5, -4, 10, 8);
+    ctx.fillStyle = worker.hex || "#4ea8de";
+    ctx.fillRect(-3.5, -2.5, 7, 5);
+
+    // Kepala
+    ctx.fillStyle = "#fde68a";
+    ctx.beginPath();
+    ctx.arc(0, -8, 4.2, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Rambut/topi kantor tipis
+    ctx.fillStyle = "#0f172a";
+    ctx.fillRect(-4, -12, 8, 2.5);
+
+    ctx.restore();
   }
 
   draw() {
@@ -373,15 +490,8 @@ export class MosaicEngine {
       }
     }
 
-    // Indikator kepingan yang baru mendarat
-    if (this.flyingPiece && !this.completed) {
-      this.ctx.save();
-      this.ctx.strokeStyle = "#ffffff";
-      this.ctx.lineWidth = 2;
-      this.ctx.beginPath();
-      this.ctx.arc(this.flyingPiece.toX, this.flyingPiece.toY, Math.max(4, cell * 0.48), 0, Math.PI * 2);
-      this.ctx.stroke();
-      this.ctx.restore();
+    if (this.mode === "normal") {
+      this.drawMiniOfficeWorker(this.worker, cell);
     }
 
     const pct = Math.round((done / (size * size)) * 100);
@@ -400,8 +510,11 @@ export class MosaicEngine {
       type: "progress",
       pct,
       completed: this.completed,
+      timeExpired: this.timeExpired,
       score: this.score,
-      isRunning: this.isRunning,
+      remainingSec: this.remainingSec,
+      timerActive: this.timerActive,
+      mode: this.mode,
       isPaused: this.isPaused
     });
   }
