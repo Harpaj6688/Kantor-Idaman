@@ -71,7 +71,8 @@ const engine = new MosaicEngine(board, (ev) => {
           btn.style.color = "#fff";
           btn.style.fontWeight = "700";
           btn.style.textShadow = "0 1px 3px rgba(0,0,0,0.85)";
-          btn.onclick = () => engine.selectColor(hex);
+          btn.disabled = engine.isFilling;
+btn.onclick = () => engine.triggerColorWave(hex);
           colorTray.appendChild(btn);
         });
       }
@@ -123,7 +124,7 @@ const engine = new MosaicEngine(board, (ev) => {
 
     levelSelect.onchange = () => loadLevel(Number(levelSelect.value));
     document.getElementById("nextBtn").onclick = () => loadLevel((levelIdx + 1) % LEVELS.length);
-    document.getElementById("rerollBtn").onclick = () => engine.rollQueue();
+    document.getElementById("rerollBtn").onclick = () => engine.rerollLockedChallenge();
     document.getElementById("resetBtn").onclick = () => loadLevel(levelIdx);
     board.style.touchAction = "none";
 board.addEventListener("pointerdown", (e) => {
