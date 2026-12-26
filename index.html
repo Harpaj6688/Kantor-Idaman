@@ -125,7 +125,20 @@ const engine = new MosaicEngine(board, (ev) => {
     document.getElementById("nextBtn").onclick = () => loadLevel((levelIdx + 1) % LEVELS.length);
     document.getElementById("rerollBtn").onclick = () => engine.rollQueue();
     document.getElementById("resetBtn").onclick = () => loadLevel(levelIdx);
-    board.onclick = (e) => engine.handleTap(e.clientX, e.clientY);
+    board.style.touchAction = "none";
+board.addEventListener("pointerdown", (e) => {
+  engine.isPointerDown = true;
+  engine.lastPaintedIdx = -1;
+  engine.handleTap(e.clientX, e.clientY, false);
+});
+board.addEventListener("pointermove", (e) => {
+  if (!engine.isPointerDown) return;
+  engine.handleTap(e.clientX, e.clientY, true);
+});
+window.addEventListener("pointerup", () => {
+  engine.isPointerDown = false;
+  engine.lastPaintedIdx = -1;
+});
   </script>
 </body>
 </html>
