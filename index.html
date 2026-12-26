@@ -60,22 +60,24 @@
     });
 
 const engine = new MosaicEngine(board, (ev) => {
-      if (ev.type === "queue") {
-        colorTray.innerHTML = "";
-        engine.activeQueue.forEach((hex) => {
-          const btn = document.createElement("button");
-          const left = engine.countRemaining(hex);
-          btn.className = "swatch" + (hex === engine.selectedColor ? " active" : "");
-          btn.style.background = hex;
-          btn.textContent = left;
-          btn.style.color = "#fff";
-          btn.style.fontWeight = "700";
-          btn.style.textShadow = "0 1px 3px rgba(0,0,0,0.85)";
-          btn.disabled = engine.isFilling;
-btn.onclick = () => engine.triggerColorWave(hex);
-          colorTray.appendChild(btn);
-        });
-      }
+    if (ev.type === "queue") {
+  colorTray.innerHTML = "";
+  engine.colorOptions.forEach((hex, idx) => {
+    const btn = document.createElement("button");
+    const left = engine.countRemaining(hex);
+    const isActive = idx === engine.currentColorIdx;
+    const isDone = left === 0;
+    btn.className = "swatch" + (isActive ? " active" : "");
+    btn.style.background = hex;
+    btn.style.opacity = isDone ? "0.35" : "1";
+    btn.textContent = isDone ? "✓" : left;
+    btn.style.color = "#fff";
+    btn.style.fontWeight = "700";
+    btn.style.textShadow = "0 1px 3px rgba(0,0,0,0.85)";
+    btn.disabled = true;
+    colorTray.appendChild(btn);
+  });
+}
       if (ev.type === "progress") {
         document.getElementById("progressLabel").textContent =
           `${ev.pct}% • ❤️${ev.lives} • ${ev.score} pts`;
