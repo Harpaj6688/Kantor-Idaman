@@ -160,22 +160,4 @@ export function drawCourierSprite(ctx, x, y, hex, cellSize, stepPhase = 0) {
   ctx.fillRect(-4, -12, 8, 2.5);
   ctx.restore();
 
-  // Susun rencana pengiriman maksimal `quota` (misal 10) kotak yang valid & terbuka dari luar
-export function planColorDeliveryBatch(gridSize, targetGrid, placedGrid, hex, quota = 10) {
-  const simPlaced = placedGrid.slice();
-  const targets = [];
-
-  for (let step = 0; step < quota; step++) {
-    const exposed = findExposedCellsForColor(gridSize, targetGrid, simPlaced, hex);
-    if (!exposed.length) break;
-
-    const targetIdx = exposed[0];
-    const path = findOutsidePathToCell(gridSize, simPlaced, targetIdx);
-    if (!path || path.length === 0) break;
-
-    targets.push({ targetIdx, path });
-    simPlaced[targetIdx] = true; // simulasi agar langkah berikutnya tidak menumpuk sel yang sama
-  }
-
-  return targets;
 }
