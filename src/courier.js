@@ -5,12 +5,13 @@ export function getBufferCapacityByTier(tier = "Easy") {
   return 3;
 }
 
+// Flood-fill ruang kosong yang tersambung ke tepi luar board
 export function getOutsideOpenSet(gridSize, placedGrid) {
   const total = gridSize * gridSize;
   const open = new Uint8Array(total);
   const queue = [];
 
-  const pushIfEmpty = (idx) => {
+  const pushEmpty = (idx) => {
     if (!open[idx] && !placedGrid[idx]) {
       open[idx] = 1;
       queue.push(idx);
@@ -18,25 +19,26 @@ export function getOutsideOpenSet(gridSize, placedGrid) {
   };
 
   for (let i = 0; i < gridSize; i++) {
-    pushIfEmpty(i);
-    pushIfEmpty((gridSize - 1) * gridSize + i);
-    pushIfEmpty(i * gridSize);
-    pushIfEmpty(i * gridSize + (gridSize - 1));
+    pushEmpty(i);                                // atas
+    pushEmpty((gridSize - 1) * gridSize + i);    // bawah
+    pushEmpty(i * gridSize);                     // kiri
+    pushEmpty(i * gridSize + (gridSize - 1));    // kanan
   }
 
   while (queue.length) {
     const cur = queue.shift();
     const x = cur % gridSize;
     const y = Math.floor(cur / gridSize);
-    if (x > 0) pushIfEmpty(cur - 1);
-    if (x < gridSize - 1) pushIfEmpty(cur + 1);
-    if (y > 0) pushIfEmpty(cur - gridSize);
-    if (y < gridSize - 1) pushIfEmpty(cur + gridSize);
+    if (x > 0) pushEmpty(cur - 1);
+    if (x < gridSize - 1) pushEmpty(cur + 1);
+    if (y > 0) pushEmpty(cur - gridSize);
+    if (y < gridSize - 1) pushEmpty(cur + gridSize);
   }
 
   return open;
 }
 
+// Cek apakah sel bersentuhan langsung (4-arah) dengan ruang luar terbuka
 export function isCellExposedFromOutside(gridSize, placedGrid, targetIdx, openSet = null) {
   if (placedGrid[targetIdx]) return false;
   const open = openSet || getOutsideOpenSet(gridSize, placedGrid);
@@ -51,6 +53,7 @@ export function isCellExposedFromOutside(gridSize, placedGrid, targetIdx, openSe
   return false;
 }
 
+// Ambil semua sel warna `hex` yang terbuka dari luar, urut dari paling pinggir
 export function findExposedCellsForColor(gridSize, targetGrid, placedGrid, hex) {
   const open = getOutsideOpenSet(gridSize, placedGrid);
   const center = (gridSize - 1) / 2;
@@ -71,16 +74,18 @@ export function findExposedCellsForColor(gridSize, targetGrid, placedGrid, hex) 
   return candidates.map((c) => c.idx);
 }
 
+// BFS jalur kurir dari tepi luar menuju targetIdx (HANYA lewat sel kosong)
 export function findOutsidePathToCell(gridSize, placedGrid, targetIdx) {
-  if (placedGrid[targetIdx]) return null;
+  if (!Array.isArray(placedGrid) || placedGrid[targetIdx]) return null;
   const total = gridSize * gridSize;
   const parent = new Int32Array(total).fill(-1);
   const visited = new Uint8Array(total);
   const queue = [];
 
-  const pushOpen = (idx) => {
+  const pushOpen = (idx, from = -1) => {
     if (!visited[idx] && !placedGrid[idx]) {
       visited[idx] = 1;
+      parent[idx] = from;
       queue.push(idx);
     }
   };
@@ -92,22 +97,22 @@ export function findOutsidePathToCell(gridSize, placedGrid, targetIdx) {
     pushOpen(i * gridSize + (gridSize - 1));
   }
 
-  let found = false;
+  let reached = false;
   while (queue.length) {
     const cur = queue.shift();
     if (cur === targetIdx) {
-      found = true;
+      reached = true;
       break;
     }
     const x = cur % gridSize;
     const y = Math.floor(cur / gridSize);
-    if (x > 0) pushOpen(cur - 1);
-    if (x < gridSize - 1) pushOpen(cur + 1);
-    if (y > 0) pushOpen(cur - gridSize);
-    if (y < gridSize - 1) pushOpen(cur + gridSize);
+    if (x > 0) pushOpen(cur - 1, cur);
+    if (x < gridSize - 1) pushOpen(cur + 1, cur);
+    if (y > 0) pushOpen(cur - gridSize, cur);
+    if (y < gridSize - 1) pushOpen(cur + gridSize, cur);
   }
 
-  if (!found) return null;
+  if (!reached) return null;
   const path = [];
   let cur = targetIdx;
   while (cur !== -1) {
@@ -118,11 +123,12 @@ export function findOutsidePathToCell(gridSize, placedGrid, targetIdx) {
   return path;
 }
 
-// Alias kompatibilitas untuk import lama di src/engine.js
+// Alias supaya import lama di src/engine.js tidak error
 export function findPathToCell(gridSize, placedGrid, targetIdx) {
   return findOutsidePathToCell(gridSize, placedGrid, targetIdx);
 }
 
+// Rencana pengiriman maksimal `quota` kotak yang valid & punya jalan
 export function planColorDeliveryBatch(gridSize, targetGrid, placedGrid, hex, quota = 10) {
   const simPlaced = placedGrid.slice();
   const targets = [];
@@ -151,7 +157,7 @@ export function isBufferDeadlocked(gridSize, targetGrid, placedGrid, slots, capa
 
 export function drawCourierSprite(ctx, x, y, hex, cellSize, stepPhase = 0) {
   if (!ctx) return;
-  const scale = Math.max(0.55, Math.min(1.25, cellSize / 20));
+  const scale = Math.max(0.45, Math.min(1.15, cellSize / 18));
   ctx.save();
   ctx.translate(x, y);
   ctx.scale(scale, scale);
