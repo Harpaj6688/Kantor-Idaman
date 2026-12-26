@@ -91,22 +91,24 @@
 
       if (ev.type === "queue") {
         colorTray.innerHTML = "";
-        engine.colorOptions.forEach((hex, idx) => {
-          const btn = document.createElement("button");
-          const left = engine.countRemaining(hex);
-          const isActive = idx === engine.currentColorIdx;
-          const isDone = left === 0;
-          btn.className = "swatch" + (isActive ? " active" : "");
-          btn.style.background = hex;
-          btn.style.opacity = isDone ? "0.35" : "1";
-          btn.textContent = isDone ? "✓" : left;
-          btn.style.color = "#fff";
-          btn.style.fontWeight = "700";
-          btn.style.textShadow = "0 1px 3px rgba(0,0,0,0.85)";
-          btn.disabled = engine.isDelivering || isDone || engine.isPaused || engine.completed || engine.timeExpired;
-          btn.onclick = () => engine.deliverColor(hex);
-          colorTray.appendChild(btn);
-        });
+       engine.colorOptions.forEach((hex, idx) => {
+  const btn = document.createElement("button");
+  const left = engine.countRemaining(hex);
+  const isLocked = engine.isColorLocked(hex);
+  const isActive = idx === engine.currentColorIdx;
+  const isDone = left === 0;
+  btn.className = "swatch" + (isActive ? " active" : "");
+  btn.style.background = hex;
+  btn.style.opacity = isDone ? "0.35" : isLocked ? "0.65" : "1";
+  btn.textContent = isDone ? "✓" : isLocked ? `🔒${left}` : left;
+  btn.style.color = "#fff";
+  btn.style.fontWeight = "700";
+  btn.style.fontSize = "11px";
+  btn.style.textShadow = "0 1px 3px rgba(0,0,0,0.85)";
+  btn.disabled = engine.isDelivering || isDone || engine.isPaused || engine.completed || engine.timeExpired;
+  btn.onclick = () => engine.deliverColor(hex);
+  colorTray.appendChild(btn);
+});
       }
 
       if (ev.type === "progress" || ev.type === "timer" || ev.type === "status" || ev.type === "timeout") {
