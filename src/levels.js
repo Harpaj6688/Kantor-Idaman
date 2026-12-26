@@ -1,5 +1,5 @@
 export const LEVELS = [
-  { level: 1,  name: "Gunting Kantor nih",            tier: "Easy",   grid: 32, asset: "./Asset-Kantor/lv01.jpg" },
+  { level: 1,  name: "Gunting Kantor nih",            tier: "Easy",   grid: 48, asset: "./Asset-Kantor/lv01.jpg" },
   { level: 2,  name: "holder longgar lo",             tier: "Easy",   grid: 32, asset: "./Asset-Kantor/lv02.jpg" },
   { level: 3,  name: "charger yang katanya fast charging", tier: "Easy", grid: 32, asset: "./Asset-Kantor/lv03.jpg" },
   { level: 4,  name: "Jepitan kertas dimana mana",    tier: "Medium", grid: 40, asset: "./Asset-Kantor/lv04.jpg" },
