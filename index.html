@@ -39,6 +39,16 @@
   </div>
 
   <script type="module">
+
+    function formatMMSS(sec) {
+  const m = String(Math.floor(sec / 60)).padStart(2, "0");
+  const s = String(sec % 60).padStart(2, "0");
+  return `${m}:${s}`;
+}
+
+document.getElementById("normalModeBtn").onclick = () => engine.setNormalMode();
+document.getElementById("fast2xBtn").onclick = () => engine.activateFast2xMode();
+    
     import { LEVELS } from "./src/levels.js";
     import { MosaicEngine } from "./src/engine.js";
 
