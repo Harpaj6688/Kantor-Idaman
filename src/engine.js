@@ -11,64 +11,78 @@ class SoftSoundFX {
     this.muted = false;
   }
 
-  ensureCtx() {
+  unlock() {
     if (this.muted) return null;
-    if (!this.ctx) {
-      const AudioCtx = window.AudioContext || window.webkitAudioContext;
-      if (AudioCtx) this.ctx = new AudioCtx();
+    try {
+      if (!this.ctx) {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx) return null;
+        this.ctx = new AudioCtx();
+      }
+      if (this.ctx.state === "suspended") {
+        this.ctx.resume().catch(() => {});
+      }
+      // Micro silent buffer untuk memastikan iOS/Chrome melepas audio lock
+      const buf = this.ctx.createBuffer(1, 1, 22050);
+      const src = this.ctx.createBufferSource();
+      src.buffer = buf;
+      src.connect(this.ctx.destination);
+      src.start(0);
+      return this.ctx;
+    } catch {
+      return null;
     }
-    if (this.ctx && this.ctx.state === "suspended") {
-      this.ctx.resume().catch(() => {});
-    }
-    return this.ctx;
   }
 
   playTurnSignalTick(pitchBoost = 0) {
-    const ctx = this.ensureCtx();
+    const ctx = this.unlock();
     if (!ctx) return;
     const now = ctx.currentTime;
+
+    // Body klik lembut ala lampu sen mobil
     const osc = ctx.createOscillator();
     const filter = ctx.createBiquadFilter();
     const gain = ctx.createGain();
 
     osc.type = "triangle";
-    const baseFreq = 500 + Math.min(220, pitchBoost * 16);
+    const baseFreq = 580 + Math.min(240, pitchBoost * 22);
     osc.frequency.setValueAtTime(baseFreq, now);
-    osc.frequency.exponentialRampToValueAtTime(baseFreq * 0.65, now + 0.045);
+    osc.frequency.exponentialRampToValueAtTime(baseFreq * 0.58, now + 0.055);
 
-    filter.type = "lowpass";
-    filter.frequency.setValueAtTime(1400, now);
+    filter.type = "bandpass";
+    filter.frequency.setValueAtTime(1350, now);
+    filter.Q.setValueAtTime(1.8, now);
 
     gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.linearRampToValueAtTime(0.048, now + 0.006);
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.065);
+    gain.gain.linearRampToValueAtTime(0.14, now + 0.008);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.085);
 
     osc.connect(filter);
     filter.connect(gain);
     gain.connect(ctx.destination);
     osc.start(now);
-    osc.stop(now + 0.07);
+    osc.stop(now + 0.09);
   }
 
   playColorDoneChime() {
-    const ctx = this.ensureCtx();
+    const ctx = this.unlock();
     if (!ctx) return;
     const now = ctx.currentTime;
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
 
     osc.type = "sine";
-    osc.frequency.setValueAtTime(660, now);
-    osc.frequency.exponentialRampToValueAtTime(880, now + 0.12);
+    osc.frequency.setValueAtTime(640, now);
+    osc.frequency.exponentialRampToValueAtTime(920, now + 0.14);
 
     gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.linearRampToValueAtTime(0.035, now + 0.015);
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.18);
+    gain.gain.linearRampToValueAtTime(0.09, now + 0.015);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.22);
 
     osc.connect(gain);
     gain.connect(ctx.destination);
     osc.start(now);
-    osc.stop(now + 0.2);
+    osc.stop(now + 0.24);
   }
 }
 
@@ -84,6 +98,7 @@ export class MosaicEngine {
     this.placedGrid = [];
     this.palette = [];
     this.colorOptions = [];
+    this.lockedColors = new Set();
     this.currentColorIdx = 0;
     this.selectedColor = null;
     this.completed = false;
@@ -210,11 +225,30 @@ export class MosaicEngine {
 
   buildNextColorBatch() {
     const remaining = this.palette.filter((hex) => this.countRemaining(hex) > 0);
-    this.colorOptions = remaining.slice(0, 10);
+    // Acak urutan sedikit agar variasi warna terasa lebih menantang
+    const shuffled = [...remaining].sort(() => Math.random() - 0.5);
+    this.colorOptions = shuffled.slice(0, 10);
+
+    // Kunci ~40% warna di batch (minimal 1 kalau opsi >= 3) agar tantangan terasa
+    const lockCount = this.colorOptions.length >= 3
+      ? Math.max(1, Math.floor(this.colorOptions.length * 0.4))
+      : 0;
+    this.lockedColors = new Set(this.colorOptions.slice(-lockCount));
+
     this.currentColorIdx = 0;
     this.selectedColor = this.colorOptions[0] || null;
     this.pendingCells = [];
     this.onUpdate?.({ type: "queue" });
+  }
+
+  unlockSomeColors() {
+    const lockedArr = [...this.lockedColors];
+    const toUnlock = lockedArr.slice(0, Math.max(1, Math.ceil(lockedArr.length / 2)));
+    toUnlock.forEach((c) => this.lockedColors.delete(c));
+  }
+
+  isColorLocked(hex) {
+    return this.lockedColors.has(hex);
   }
 
   collectCellsForColor(hex) {
@@ -223,6 +257,23 @@ export class MosaicEngine {
       if (!this.placedGrid[i] && this.targetGrid[i] === hex) list.push(i);
     }
     return list;
+  }
+
+  // Potongan cicilan acak (misal dari 300 -> 23, 39, 10, 54, dst.)
+  pickRandomInstallmentCells(hex) {
+    const all = this.collectCellsForColor(hex);
+    if (!all.length) return [];
+    const total = all.length;
+    if (total <= 6) return all;
+
+    const minChunk = Math.max(4, Math.floor(total * 0.08));
+    const maxChunk = Math.max(minChunk + 2, Math.floor(total * 0.34));
+    const chunkSize = Math.min(total, minChunk + Math.floor(Math.random() * (maxChunk - minChunk + 1)));
+
+    // Ambil klaster berdekatan agar animasi kurir terlihat natural
+    const startIdx = Math.floor(Math.random() * total);
+    const ordered = [...all.slice(startIdx), ...all.slice(0, startIdx)];
+    return ordered.slice(0, chunkSize);
   }
 
   countRemaining(hex) {
@@ -240,20 +291,89 @@ export class MosaicEngine {
 
   toggleMute() {
     this.sfx.muted = !this.sfx.muted;
+    if (!this.sfx.muted) this.sfx.playTurnSignalTick(1);
     return this.sfx.muted;
   }
 
+  restartRunnerIfDelivering() {
+    if (!this.isDelivering) return;
+    if (this.runnerTimer) {
+      clearInterval(this.runnerTimer);
+      this.runnerTimer = null;
+    }
+    const isFast = this.mode === "fast2x";
+    const intervalMs = isFast ? 130 : 420;
+    const cellSize = this.canvas.width / this.gridSize;
+
+    this.runnerTimer = setInterval(() => {
+      if (this.isPaused || this.completed || this.timeExpired) return;
+
+      if (!this.pendingCells.length) {
+        this.stopDelivery();
+        this.sfx.playColorDoneChime();
+
+        // Buka sebagian warna terkunci setiap kali 1 cicilan beres
+        this.unlockSomeColors();
+
+        const stillHasRemaining = this.palette.some((c) => this.countRemaining(c) > 0);
+        if (!stillHasRemaining) {
+          this.completed = true;
+          this.stopClock();
+        } else if (this.colorOptions.every((c) => this.countRemaining(c) === 0)) {
+          this.buildNextColorBatch();
+        }
+        this.draw();
+        this.onUpdate?.({ type: "queue" });
+        return;
+      }
+
+      const idx = this.pendingCells.shift();
+      if (this.placedGrid[idx]) return;
+
+      const targetX = (idx % this.gridSize) * cellSize + cellSize / 2;
+      const targetY = Math.floor(idx / this.gridSize) * cellSize + cellSize / 2;
+      const prevX = this.worker ? this.worker.x : this.canvas.width * 0.5;
+      const prevY = this.worker ? this.worker.y : this.canvas.height + 6;
+
+      this.worker = {
+        fromX: prevX,
+        fromY: prevY,
+        x: targetX,
+        y: targetY,
+        hex: this.selectedColor,
+        stepPhase: this.stepCounter % 2 === 0 ? 1 : -1
+      };
+
+      this.placedGrid[idx] = true;
+      this.score += this.mode === "fast2x" ? 20 : 10;
+      this.stepCounter += 1;
+
+      if (this.mode === "fast2x" ? this.stepCounter % 2 === 1 : true) {
+        this.sfx.playTurnSignalTick(this.stepCounter % 8);
+      }
+
+      this.draw();
+      this.onUpdate?.({ type: "queue" });
+    }, intervalMs);
+  }
+
+  // Adaptif: bisa pindah dari Normal ke 2x Fast kapan saja (termasuk saat cicilan berjalan)
   setNormalMode() {
+    this.sfx.unlock();
     this.mode = "normal";
     this.stopClock();
     this.isPaused = false;
+    this.restartRunnerIfDelivering();
     this.onUpdate?.({ type: "status" });
   }
 
+  // Adaptif: bisa pindah dari 2x Fast ke Normal kapan saja (termasuk saat cicilan berjalan)
   activateFast2xMode() {
     if (this.completed || this.timeExpired) return;
+    this.sfx.unlock();
     this.mode = "fast2x";
     this.isPaused = false;
+
     if (!this.timerActive) {
       this.timerActive = true;
       this.clockInterval = setInterval(() => {
@@ -271,85 +391,40 @@ export class MosaicEngine {
         this.onUpdate?.({ type: "timer" });
       }, 1000);
     }
+
+    this.restartRunnerIfDelivering();
     this.onUpdate?.({ type: "status" });
   }
 
   togglePause() {
     if (this.completed || this.timeExpired) return false;
+    this.sfx.unlock();
     this.isPaused = !this.isPaused;
     this.onUpdate?.({ type: "status" });
     return this.isPaused;
   }
 
-  // Rule 1: cuma jalan setelah user klik warna di tray
   deliverColor(hex) {
     if (this.completed || this.timeExpired || this.isPaused || this.isDelivering) return;
-    const cells = this.collectCellsForColor(hex);
-    if (!cells.length) return;
+    if (this.isColorLocked(hex)) {
+      this.sfx.playTurnSignalTick(0);
+      this.onUpdate?.({ type: "locked", hex });
+      return;
+    }
+
+    this.sfx.unlock();
+    const chunk = this.pickRandomInstallmentCells(hex);
+    if (!chunk.length) return;
 
     const idxInOptions = this.colorOptions.indexOf(hex);
     if (idxInOptions >= 0) this.currentColorIdx = idxInOptions;
     this.selectedColor = hex;
-    this.pendingCells = cells;
+    this.pendingCells = chunk;
     this.isDelivering = true;
 
-    const isFast = this.mode === "fast2x";
-    // Rule 2 & 3: default pelan (420ms, 1 cell), 2x fast terasa ngebut tapi tidak instan beres (130ms, 1 cell)
-    const intervalMs = isFast ? 130 : 420;
-    const batch = 1;
-    const cellSize = this.canvas.width / this.gridSize;
-
+    this.sfx.playTurnSignalTick(2);
     this.onUpdate?.({ type: "queue" });
-
-    this.runnerTimer = setInterval(() => {
-      if (this.isPaused || this.completed || this.timeExpired) return;
-
-      if (!this.pendingCells.length) {
-        this.stopDelivery();
-        this.sfx.playColorDoneChime();
-
-        const stillHasRemaining = this.palette.some((c) => this.countRemaining(c) > 0);
-        if (!stillHasRemaining) {
-          this.completed = true;
-          this.stopClock();
-        } else if (this.colorOptions.every((c) => this.countRemaining(c) === 0)) {
-          this.buildNextColorBatch();
-        }
-        this.draw();
-        this.onUpdate?.({ type: "queue" });
-        return;
-      }
-
-      for (let b = 0; b < batch && this.pendingCells.length; b++) {
-        const idx = this.pendingCells.shift();
-        if (this.placedGrid[idx]) continue;
-
-        const targetX = (idx % this.gridSize) * cellSize + cellSize / 2;
-        const targetY = Math.floor(idx / this.gridSize) * cellSize + cellSize / 2;
-        const prevX = this.worker ? this.worker.x : this.canvas.width * 0.5;
-        const prevY = this.worker ? this.worker.y : this.canvas.height + 6;
-
-        this.worker = {
-          fromX: prevX,
-          fromY: prevY,
-          x: targetX,
-          y: targetY,
-          hex: this.selectedColor,
-          stepPhase: this.stepCounter % 2 === 0 ? 1 : -1
-        };
-
-        this.placedGrid[idx] = true;
-        this.score += isFast ? 20 : 10;
-        this.stepCounter += 1;
-
-        if (isFast ? this.stepCounter % 2 === 1 : true) {
-          this.sfx.playTurnSignalTick(this.stepCounter % 8);
-        }
-      }
-
-      this.draw();
-      this.onUpdate?.({ type: "queue" });
-    }, intervalMs);
+    this.restartRunnerIfDelivering();
   }
 
   drawRoundedPiece(x, y, size, radius, fill, stroke) {
