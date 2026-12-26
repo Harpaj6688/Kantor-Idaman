@@ -1,6 +1,5 @@
 import {
   getBufferCapacityByTier,
-  isCellExposedFromOutside,
   findPathToCell,
   isBufferDeadlocked,
   drawCourierSprite
@@ -56,8 +55,52 @@ export class MosaicEngine {
     this.stepCounter = 0;
   }
 
-  isCellReachableFromOutside(idx) {
-    return isCellExposedFromOutside(this.gridSize, this.placedGrid, idx);
+  getOutsideOpenSet() {
+    const size = this.gridSize;
+    const total = size * size;
+    const open = new Uint8Array(total);
+    const queue = [];
+
+    const pushEmpty = (idx) => {
+      if (!open[idx] && !this.placedGrid[idx]) {
+        open[idx] = 1;
+        queue.push(idx);
+      }
+    };
+
+    for (let i = 0; i < size; i++) {
+      pushEmpty(i);
+      pushEmpty((size - 1) * size + i);
+      pushEmpty(i * size);
+      pushEmpty(i * size + (size - 1));
+    }
+
+    while (queue.length) {
+      const cur = queue.shift();
+      const x = cur % size;
+      const y = Math.floor(cur / size);
+      if (x > 0) pushEmpty(cur - 1);
+      if (x < size - 1) pushEmpty(cur + 1);
+      if (y > 0) pushEmpty(cur - size);
+      if (y < size - 1) pushEmpty(cur + size);
+    }
+
+    return open;
+  }
+
+  isCellReachableFromOutside(idx, openSet = null) {
+    if (this.placedGrid[idx]) return false;
+    const size = this.gridSize;
+    const open = openSet || this.getOutsideOpenSet();
+    const x = idx % size;
+    const y = Math.floor(idx / size);
+
+    if (x === 0 || x === size - 1 || y === 0 || y === size - 1) return true;
+    if (x > 0 && open[idx - 1]) return true;
+    if (x < size - 1 && open[idx + 1]) return true;
+    if (y > 0 && open[idx - size]) return true;
+    if (y < size - 1 && open[idx + size]) return true;
+    return false;
   }
 
   stopWalk() {
@@ -166,25 +209,25 @@ export class MosaicEngine {
   buildNextColorBatch() {
     const remaining = this.palette.filter((hex) => this.countRemaining(hex) > 0);
     const cap = Math.max(1, this.slotCapacity || 3);
+    const openSet = this.getOutsideOpenSet();
 
     // Cari warna yang punya minimal 1 sel terbuka dari luar (BFS playable)
     const exposedColors = remaining.filter((hex) =>
       this.targetGrid.some(
-        (c, i) => !this.placedGrid[i] && c === hex && this.isCellReachableFromOutside(i)
+        (c, i) => !this.placedGrid[i] && c === hex && this.isCellReachableFromOutside(i, openSet)
       )
     );
 
-    // Urutkan dari warna terbuka dengan piksel terbanyak agar mudah langsung main
     exposedColors.sort((a, b) => this.countRemaining(b) - this.countRemaining(a));
 
     const picked = [];
-    // Masukkan semua warna terbuka yang tersedia dulu sampai batas `cap`
+    // Prioritaskan warna playable dulu sampai batas kapasitas dock
     for (const hex of exposedColors) {
       if (picked.length >= cap) break;
       if (!picked.includes(hex)) picked.push(hex);
     }
 
-    // Jika warna terbuka < cap, lengkapi sisanya dari warna remaining lainnya
+    // Lengkapi sisa slot dari warna remaining agar jumlah opsi == jumlah dock
     if (picked.length < cap) {
       const rest = remaining
         .filter((h) => !picked.includes(h))
@@ -196,7 +239,6 @@ export class MosaicEngine {
     }
 
     this.colorOptions = picked.slice(0, cap);
-    // Tidak ada gembok di batch dock agar semua opsi bisa langsung dieksekusi
     this.lockedColors = new Set();
     this.currentColorIdx = 0;
     this.selectedColor = this.colorOptions[0] || null;
@@ -272,7 +314,6 @@ export class MosaicEngine {
     this.onUpdate?.({ type: "status" });
   }
 
-  // Alur utama: user klik warna -> masuk slot buffer -> cek deadlock -> kurir jalan BFS
   queueColorToSlot(hex) {
     if (this.completed || this.gameOver || this.timeExpired || this.isPaused) return;
     this.sfx.unlock();
