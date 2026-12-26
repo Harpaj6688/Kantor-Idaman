@@ -111,6 +111,10 @@
 });
       }
 
+if (ev.type === "locked") {
+  statusMsg.textContent = "Warna ini masih terkunci (🔒). Selesaikan cicilan warna lain dulu.";
+}
+      
       if (ev.type === "progress" || ev.type === "timer" || ev.type === "status" || ev.type === "timeout") {
         const rem = ev.remainingSec ?? engine.remainingSec ?? 180;
         const active = ev.timerActive ?? engine.timerActive ?? false;
