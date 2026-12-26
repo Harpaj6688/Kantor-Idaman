@@ -402,8 +402,8 @@ export class MosaicEngine {
   draw() {
     const size = this.gridSize;
     const cell = this.canvas.width / size;
-    const pad = size >= 32 ? 0.35 : size >= 24 ? 0.6 : 1.1;
-    const rad = size >= 32 ? 1.2 : size >= 24 ? 2.2 : 4;
+    const pad = size >= 40 ? 0.2 : size >= 32 ? 0.35 : 0.6;
+    const rad = size >= 40 ? 0.8 : size >= 32 ? 1.2 : 2.2;
     this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
 
     let done = 0;
