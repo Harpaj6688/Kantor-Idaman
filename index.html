@@ -161,7 +161,7 @@ window.addEventListener("unhandledrejection", (e) => {
         btn.style.fontWeight = "700";
         btn.style.fontSize = "11px";
         btn.style.textShadow = "0 1px 3px rgba(0,0,0,0.85)";
-        btn.disabled = isDone || engine.isPaused || engine.completed || engine.gameOver || engine.timeExpired || slotFull;
+        btn.disabled = engine.isPaused || engine.completed || engine.gameOver || engine.timeExpired || slotFull;
         btn.onclick = () => engine.queueColorToSlot(hex);
         colorTray.appendChild(btn);
       });
